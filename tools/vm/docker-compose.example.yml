@@ -1,0 +1,31 @@
+# Windows 11 test VM for OPS Bar (2026-11-25). Loopback-only; stop it when not testing (docker compose stop).
+services:
+  windows:
+    image: dockurr/windows
+    container_name: win11-test
+    environment:
+      VERSION: "11"
+      RAM_SIZE: "4G"
+      CPU_CORES: "2"
+      DISK_SIZE: "64G"
+      USERNAME: "${WIN_USER}"
+      PASSWORD: "${WIN_PASS}"
+      LANGUAGE: "English"
+      USER_PORTS: "22"
+      # virtual sound card (null backend) so the OPS Bar mixer has real devices/meters to test against
+      ARGUMENTS: "-audiodev none,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0"
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    ports:
+      - "127.0.0.1:18006:8006"   # web viewer
+      - "127.0.0.1:13389:3389"   # RDP
+      - "127.0.0.1:12222:22"     # SSH (enabled by oem/install.bat)
+    volumes:
+      - ./storage:/storage
+      - ./oem:/oem
+      - ./shared:/shared
+    restart: "no"
+    stop_grace_period: 2m

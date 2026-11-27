@@ -1,0 +1,9 @@
+OPS Bar includes the following third-party software:
+
+ManagedShell — https://github.com/cairoshell/ManagedShell
+Copyright (c) Cairo Development Team and contributors
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Used for the Full taskbar mode's system tray.
+
+Microsoft Edge WebView2 SDK — https://www.nuget.org/packages/Microsoft.Web.WebView2
+Copyright (c) Microsoft Corporation. Licensed under the BSD-style license included with the package.
