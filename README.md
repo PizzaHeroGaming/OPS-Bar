@@ -3,13 +3,14 @@
 A sci-fi command deck for Windows 11: a terminal-style taskbar, a slide-up hub with an app launcher, file browser,
 web view, audio mixer and Discord voice panel. Made by Pizza Hero Gaming.
 
-> **Status: early release (v0.3.0).** Tested on Windows 11. Expect rough edges — please report issues.
+> **Status: early release (v0.4.0).** Tested on Windows 11. Expect rough edges — please report issues.
 
 ## Features
 - **OPS taskbar** — open apps, system tray, clock; either *Overlay* (sits over the Windows taskbar) or *Full* (replaces it, with its own tray).
 - **Hub** (Windows key or Ctrl+Alt+O) — app launcher with search and editable pins/folders, file browser, home web page, quick links, window dock.
 - **Audio mixer** — per-device volume, output/input switching, mic mute (Windows audio; Elgato Wave Link optional).
 - **Discord voice panel** — favourite voice channels, who's in them and who's talking, join/leave, mute/deafen.
+- **Widgets** — pop any hub panel out as a small always-on-top window (right-click the panel → *Pop out*): opacity, click-through, lock, hide over full-screen apps.
 - **Notes**, activity log, system status, boot greeting, themes (mono / amber / cyan), hub size 50–150 %.
 - Clean uninstall: your original Windows taskbar settings are restored.
 

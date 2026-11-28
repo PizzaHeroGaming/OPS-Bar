@@ -71,7 +71,7 @@ public static class App {
     // diagnostics: record why we ever stop (2026-11-22: the process once vanished silently after boot)
     AppDomain.CurrentDomain.UnhandledException += (s, e) => { Diag("UNHANDLED: " + e.ExceptionObject); Crash.Write(e.ExceptionObject, true); try { TaskbarCtl.Leave(); } catch { } };
     Application.ThreadException += (s, e) => { Diag("UI exception (continuing): " + e.Exception); Crash.Write(e.Exception, false); };
-    Bar = new MiniBar(); HubForm = new Hub(); HubForm.Preload();
+    Bar = new MiniBar(); HubForm = new Hub(); HubForm.Preload(); Widgets.Start();
     Crash.ReportPrevious(); Updater.Start();
     var t = new System.Windows.Forms.Timer { Interval = 15000 }; t.Tick += (s, e) => Refresh(); t.Start(); Refresh();
     var lt = new System.Windows.Forms.Timer { Interval = 2000 }; lt.Tick += (s, e) => ReadLocal(); lt.Start(); ReadLocal();
@@ -273,6 +273,7 @@ public class MiniBar : Form {
     BackColor = Th.Bg; DoubleBuffered = true; Height = 40; Opacity = 0.97;
     menu = new ContextMenuStrip { BackColor = Th.Panel, ForeColor = Th.Text, ShowImageMargin = false, Font = Th.F(9.5f) };
     menu.Items.Add("Open OPS hub", null, (s, e) => App.HubForm.Toggle());
+    menu.Items.Add(Widgets.MenuItem());
     if (!string.IsNullOrWhiteSpace(App.S.HomeUrl)) menu.Items.Add("Open home page in browser", null, (s, e) => App.OpenUrl(App.S.HomeUrl));
     menu.Items.Add("Settings…", null, (s, e) => SettingsForm.ShowSingle());
     menu.Items.Add("Refresh now", null, (s, e) => App.Refresh());
@@ -289,7 +290,7 @@ public class MiniBar : Form {
     MouseDown += (s, e) => { downTask = IntPtr.Zero; if (e.Button != MouseButtons.Left) return; foreach (var tk in taskHits) if (tk.Key.Contains(e.Location)) { downTask = tk.Value; Tasks.Activate(tk.Value, false); Invalidate(); return; } };   // switch on press, not release: feels instant
     MouseUp += OnUp; MouseMove += OnMove; MouseLeave += (s, e) => { hover = IntPtr.Zero; Invalidate(); };
     App.Updated += Rebuild;
-    var t = new System.Windows.Forms.Timer { Interval = 500 }; t.Tick += (s, e) => { Tick(); var fl = Path.Combine(App.Dir, "open.flag"); if (File.Exists(fl)) { string m = ""; try { m = File.ReadAllText(fl).Trim(); File.Delete(fl); } catch {} if (m == "discord-setup") new DiscordSetupForm().Show(); else if (m.StartsWith("pin:")) { foreach (var t2 in Tasks.List) if (Docker.ProcOf(t2.Hwnd) == m.Substring(4)) { Docker.Pin(t2.Hwnd, false); break; } } else if (m.StartsWith("opendock:")) { foreach (var it in Docker.Items) if (it.Proc == m.Substring(9)) { App.HubForm.SetMode("dock"); if (!App.HubForm.Active) App.HubForm.Toggle(); var hw = it.Hwnd; var tm = new System.Windows.Forms.Timer { Interval = 600 }; tm.Tick += (s3, e3) => { tm.Stop(); App.HubForm.OpenDockedPublic(hw); }; tm.Start(); break; } } else if (m.StartsWith("unpin:")) { foreach (var it in new List<DockItem>(Docker.Items)) if (it.Proc == m.Substring(6)) Docker.Unpin(it.Hwnd); } else if (m == "apps" || m == "files" || m == "home" || m == "dock") { App.HubForm.SetMode(m); if (!App.HubForm.Active) App.HubForm.Toggle(); } else App.HubForm.Toggle(); } var qf = Path.Combine(App.Dir, "quit.flag"); if (File.Exists(qf)) { try { File.Delete(qf); } catch {} App.Diag("quit requested (update)"); Application.Exit(); return; } var gf = Path.Combine(App.Dir, "greet.flag"); if (File.Exists(gf)) { try { File.Delete(gf); } catch {} new Greeter().Show(); } }; t.Start();
+    var t = new System.Windows.Forms.Timer { Interval = 500 }; t.Tick += (s, e) => { Tick(); var fl = Path.Combine(App.Dir, "open.flag"); if (File.Exists(fl)) { string m = ""; try { m = File.ReadAllText(fl).Trim(); File.Delete(fl); } catch {} if (m == "discord-setup") new DiscordSetupForm().Show(); else if (m.StartsWith("widget:")) Widgets.Toggle(m.Substring(7)); else if (m.StartsWith("pin:")) { foreach (var t2 in Tasks.List) if (Docker.ProcOf(t2.Hwnd) == m.Substring(4)) { Docker.Pin(t2.Hwnd, false); break; } } else if (m.StartsWith("opendock:")) { foreach (var it in Docker.Items) if (it.Proc == m.Substring(9)) { App.HubForm.SetMode("dock"); if (!App.HubForm.Active) App.HubForm.Toggle(); var hw = it.Hwnd; var tm = new System.Windows.Forms.Timer { Interval = 600 }; tm.Tick += (s3, e3) => { tm.Stop(); App.HubForm.OpenDockedPublic(hw); }; tm.Start(); break; } } else if (m.StartsWith("unpin:")) { foreach (var it in new List<DockItem>(Docker.Items)) if (it.Proc == m.Substring(6)) Docker.Unpin(it.Hwnd); } else if (m == "apps" || m == "files" || m == "home" || m == "dock") { App.HubForm.SetMode(m); if (!App.HubForm.Active) App.HubForm.Toggle(); } else App.HubForm.Toggle(); } var qf = Path.Combine(App.Dir, "quit.flag"); if (File.Exists(qf)) { try { File.Delete(qf); } catch {} App.Diag("quit requested (update)"); Application.Exit(); return; } var gf = Path.Combine(App.Dir, "greet.flag"); if (File.Exists(gf)) { try { File.Delete(gf); } catch {} new Greeter().Show(); } }; t.Start();
     var tt = new System.Windows.Forms.Timer { Interval = 700 }; tt.Tick += (s, e) => { if (Visible && Tasks.Refresh(Handle)) Invalidate(); }; tt.Start();
     var dt = new System.Windows.Forms.Timer { Interval = 200 }; dt.Tick += (s, e) => { if (Docker.Shown != IntPtr.Zero) Docker.Tick(); }; dt.Start();
     var trayT = new System.Threading.Timer(_ => { var r = TrayProbe.Find(); if (r != Tray) { Tray = r; try { BeginInvoke((Action)Place); } catch {} } }, null, 500, 3000);
@@ -991,7 +992,15 @@ public class Hub : Form {
     App.Updated += () => decksDirty = true;
     // Discord voice pane (right deck)
     DiscordRpc.Changed += () => { try { BeginInvoke((Action)(() => { decksDirty = true; })); } catch { } };
-    right.MouseUp += (s2, e2) => { if (e2.Button == MouseButtons.Left) deckR.Click(e2.Location); else if (e2.Button == MouseButtons.Right && DiscordRpc.Status == "READY") DiscordPane.ShowPicker(this); };
+    right.MouseUp += (s2, e2) => {
+      if (e2.Button == MouseButtons.Left) { deckR.Click(e2.Location); return; }
+      if (e2.Button != MouseButtons.Right) return;
+      var k = deckR.PaneAt(e2.Location); bool dc = DiscordRpc.Status == "READY";
+      if (k != null) Widgets.PopMenu(k, Cursor.Position, k == "discord" && dc ? (Action)(() => DiscordPane.ShowPicker(this)) : null, "Pick voice channels…");
+      else if (dc) DiscordPane.ShowPicker(this);
+    };
+    left.MouseUp += (s2, e2) => { if (e2.Button != MouseButtons.Right) return; var k = deckL.PaneAt(e2.Location); if (k != null) Widgets.PopMenu(k, Cursor.Position, null, null); };
+    mixL.MouseUp += (s2, e2) => { if (e2.Button == MouseButtons.Right && e2.Y <= 18) Widgets.PopMenu("mixer", Cursor.Position, null, null); };
     DiscordPane.OpenSetup = () => { try { new DiscordSetupForm().Show(); } catch (Exception ex) { App.Diag("discord setup: " + ex.Message); } };
     DiscordPane.PickChannels = () => DiscordPane.ShowPicker(this);
     anim = new System.Windows.Forms.Timer { Interval = 15 }; anim.Tick += (s, e) => Animate();
@@ -1262,68 +1271,34 @@ public class Deck {
     System.Runtime.InteropServices.Marshal.Copy(dstPx, 0, dd.Scan0, n); warped.UnlockBits(dd);
   }
   static int Mix(int p, int q, int w) { return p + ((q - p) * w >> 8); }
-  // ---- left: 01 SYS_STATUS, 02 ACTIVITY_LOG (full height)
+  // ---- left: 01 SYS_STATUS, 02 ACTIVITY_LOG (full height). The panes themselves are in Panes (shared with pop-out widgets)
+  public Dictionary<string, Rectangle> PaneRects = new Dictionary<string, Rectangle>();   // deck coords, for right-click "pop out"
   void PaintLeft(Graphics g) {
-    var o = App.St.Ops; int L = 14, W = Width - 26, y = 22;
-    var h = State.D(o, "host"); var box = new Rectangle(L, y, W, 128);
-    Term.Box(g, box, "01", "SYS_STATUS", o == null ? "NO LINK" : App.S.HasFeed ? App.S.FeedLabel.ToUpperInvariant() : Environment.MachineName.ToUpperInvariant());
-    int ty = y + 16;
-    foreach (var row in new[] { new object[] { "CPU ", State.I(h, "cpu") }, new object[] { "MEM ", State.I(h, "mem") }, new object[] { "DISK", State.I(h, "disk") } }) {
-      int v = (int)row[1]; Term.Text(g, (string)row[0], Term.Body, Th.Muted, L + 14, ty);
-      Term.Text(g, Term.Bar(v, 26), Term.Body, v > 85 ? Th.Bad : Th.Text, L + 64, ty); Term.RText(g, v < 0 ? "--" : v + "%", Term.Body, Th.Amber, L + W - 12, ty); ty += 20;
-    }
-    var k = State.D(o, "kuma"); int up = State.I(k, "up"), tot = State.I(k, "total"); var mcd = State.D(o, "mc");
-    bool relay = State.V(mcd, "relay") is bool && (bool)State.V(mcd, "relay"); var age = State.V(State.D(o, "backup"), "age_h");
-    Term.Text(g, "LOAD " + (State.S(h, "load") ?? "--") + "   UP " + State.I(h, "uptime_h") + "h", Term.Small, Th.Muted, L + 14, ty + 4);
-    if (App.Has("kuma") || App.Has("mc") || App.Has("backup"))
-      Term.Text(g, "SVC " + up + "/" + tot + "   RELAY " + (relay ? "OK" : "DOWN") + "   BKP " + (age == null ? "--" : Convert.ToDouble(age).ToString("0") + "h"), Term.Small, (up == tot && relay && age != null && Convert.ToDouble(age) <= 30) ? Th.Text : Th.Bad, L + 14, ty + 22);
-    y = box.Bottom + 20;
-    var lb = new Rectangle(L, y, W, Height - y - 16); Term.Box(g, lb, "02", "ACTIVITY_LOG", "LIVE");
-    Term.Text(g, "TIME      TYPE  MESSAGE", Term.Tiny, Th.Muted, L + 14, y + 12);
-    int rows = (lb.Height - 34) / 17; var rs = Feed.Rows; int start = Math.Max(0, rs.Count - rows), ry = y + 28;
-    for (int i = start; i < rs.Count; i++) {
-      var r = rs[i]; var c = r.Bad ? Th.Bad : i == rs.Count - 1 ? Th.Amber : Th.Text;
-      Term.Text(g, r.T.ToString("HH:mm:ss"), Term.Small, Th.Muted, L + 14, ry); Term.Text(g, r.Type, Term.Small, Th.AmberDim, L + 82, ry);
-      Term.Text(g, Term.Cut(r.Msg, 40), Term.Small, c, L + 124, ry); ry += 17;
-    }
-    Term.Text(g, "_", Term.Small, Th.Amber, L + 14, Math.Min(ry, lb.Bottom - 18));
+    int L = 14, W = Width - 26, y = 22; PaneRects.Clear();
+    int b = Panes.Sys(g, L, y, W); PaneRects["sys"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 20;
+    b = Panes.Log(g, L, y, W, Height - y - 16); PaneRects["log"] = new Rectangle(L, y - 8, W, b - y + 8);
   }
 
-  // ---- right: 03 MINECRAFT, 04 ROUTINE, 05 CPU_TRACE, 07 LOCAL_NODE
+  // ---- right: 03 MINECRAFT, 04 ROUTINE, 05 DISCORD, 07 LOCAL_NODE
   void PaintRight(Graphics g) {
-    var o = App.St.Ops; var loc = App.St.Local; int L = 12, W = Width - 26, y = 22;
-    int ry; var servers = State.L(State.D(o, "mc"), "servers");
-    if (App.Has("mc")) {
-    int mh = 22 + Math.Max(1, servers.Count) * 17; var mb = new Rectangle(L, y, W, mh);
-    int playing = 0; foreach (var s in servers) playing += State.I(s, "online", 0);
-    Term.Box(g, mb, "03", "MINECRAFT", playing > 0 ? playing + " PLAYING" : servers.Count + " NODES"); ry = y + 14;
-    foreach (var s in servers) {
-      string st = (State.S(s, "state") ?? "?").ToUpper(); int on = State.I(s, "online", 0);
-      Term.Text(g, (on > 0 ? "● " : st == "ONLINE" ? "○ " : "· ") + Term.Cut(State.S(s, "title"), 26), Term.Small, on > 0 ? Th.Amber : st == "ONLINE" ? Th.Text : Th.Muted, L + 14, ry);
-      Term.RText(g, on > 0 ? on + " ON" : st, Term.Small, on > 0 ? Th.Amber : Th.Muted, L + W - 12, ry); ry += 17;
-      foreach (var pl in State.L(s, "players")) { Term.Text(g, "    › " + pl, Term.Small, Th.Text, L + 14, ry); ry += 17; }
-    }
-    y = Math.Max(mb.Bottom, ry) + 14;
-    }
-    if (App.Has("routine")) {
-    var rt = State.D(o, "routine"); var left = State.L(rt, "left"); int rh = 22 + Math.Max(1, left.Count) * 17; var rb = new Rectangle(L, y, W, rh);
-    Term.Box(g, rb, "04", "ROUTINE", State.I(rt, "done", 0) + "/" + State.I(rt, "total", 0) + " DONE"); ry = y + 14;
-    if (left.Count == 0) Term.Text(g, "> all tasks complete", Term.Small, Th.Text, L + 14, ry);
-    foreach (var t in left) { bool od = State.V(t, "overdue") is bool && (bool)State.V(t, "overdue");
-      Term.Text(g, "> " + Term.Cut((State.S(t, "name") ?? "").ToLower(), 30), Term.Small, od ? Th.Bad : Th.Text, L + 14, ry);
-      Term.RText(g, od ? "OVERDUE" : State.S(t, "at"), Term.Small, od ? Th.Bad : Th.Muted, L + W - 12, ry); ry += 17; }
-    y = rb.Bottom + 14;
-    }
+    var loc = App.St.Local; int L = 12, W = Width - 26, y = 22, b; PaneRects.Clear();
+    if (App.Has("mc")) { b = Panes.Mc(g, L, y, W); PaneRects["mc"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14; }
+    if (App.Has("routine")) { b = Panes.Routine(g, L, y, W); PaneRects["routine"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14; }
     int lh = 84;
     // 05 DISCORD voice (replaced CPU_TRACE 2026-11-26; CPU % is still in SYS_STATUS)
-    y = DiscordPane.Paint(g, L, y, W, Hits, Math.Max(110, Height - y - lh - 14 - 150)) + 14;
-    if (loc == null) lh = 0;   // the LOCAL_NODE box only shows headset/mic/output from a companion helper
-    var lb = new Rectangle(L, y, W, lh); if (lh > 0) Term.Box(g, lb, "07", "LOCAL_NODE", Environment.MachineName.ToUpper());
-    if (loc != null) { int bat = State.I(loc, "battery"); int ly = y + 16;
-      Term.Text(g, "HEADSET", Term.Small, Th.Muted, L + 14, ly); Term.RText(g, bat >= 0 ? Term.Bar(bat, 10) + " " + bat + "%" : "OFFLINE", Term.Small, bat >= 0 && bat < 20 ? Th.Bad : Th.Text, L + W - 12, ly);
-      Term.Text(g, "MIC", Term.Small, Th.Muted, L + 14, ly + 18); Term.RText(g, State.S(loc, "mic") == "headset" ? "BOOM" : "DESK WAVE:3", Term.Small, Th.Text, L + W - 12, ly + 18);
-      Term.Text(g, "SOUND", Term.Small, Th.Muted, L + 14, ly + 36); Term.RText(g, State.S(loc, "audio") == "speakers" ? "MONITOR SPK" : "HEADSET", Term.Small, Th.Text, L + W - 12, ly + 36); }
-    ContentBottom = lb.Bottom;
+    b = DiscordPane.Paint(g, L, y, W, Hits, Math.Max(110, Height - y - lh - 14 - 150)); PaneRects["discord"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14;
+    if (loc != null) { b = Panes.Local(g, L, y, W); PaneRects["local"] = new Rectangle(L, y - 8, W, b - y + 8); ContentBottom = b; }   // only with a companion helper
+    else ContentBottom = y;
+  }
+  // which pane is under a point of the (tilted) layer
+  public string PaneAt(Point p) {
+    if (wStart == null) return null; int w = wStart.Length - 1; if (w <= 0 || Height <= 0) return null;
+    float pos = p.X + 0.5f - wX0; if (pos < 0 || pos >= wAcc) return null;
+    int sx = 0; while (sx < w - 1 && wStart[sx + 1] <= pos) sx++;
+    float t = RightSide ? sx / (float)w : 1 - sx / (float)w, sc = 0.96f + 0.04f * t, dyy = (Height - Height * sc) / 2f;
+    var src = new Point(sx, (int)((p.Y - dyy) / sc));
+    foreach (var kv in PaneRects) if (kv.Value.Contains(src)) return kv.Key;
+    return null;
   }
 }
 
@@ -1962,7 +1937,7 @@ public class WaveLinkMixer : MixerBase {
   List<KeyValuePair<Rectangle, Action<MouseEventArgs>>> hits = new List<KeyValuePair<Rectangle, Action<MouseEventArgs>>>();
   string hoverApp; System.Windows.Forms.Timer poll;
   public override void Opened() { LevelMeters.Start(); }
-  public override void Closed() { LevelMeters.UnsubscribeAll(); }
+  public override void Closed() { if (!Widgets.MixerOpen) LevelMeters.UnsubscribeAll(); }   // a mixer widget still needs the meters
   public override void Attach(Layer l) {
     L = l;
     l.MouseDown += (s, e) => { foreach (var h in hits) if (h.Key.Contains(e.Location)) { h.Value(e); break; } };
