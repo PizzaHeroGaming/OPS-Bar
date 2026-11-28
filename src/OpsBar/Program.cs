@@ -13,6 +13,8 @@ namespace Ops {
       // must come before ANY window is created (setup / first-run windows open before App.Run)
       Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
       var argl = new System.Collections.Generic.List<string>(args);
+      int ai = argl.IndexOf("--apply-update");   // the new version finishing an in-app update (see Updater.Apply)
+      if (ai >= 0 && argl.Count > ai + 3) { int pid; int.TryParse(argl[ai + 3], out pid); Application.EnableVisualStyles(); Updater.Apply(argl[ai + 1], argl[ai + 2], pid); return; }
       if (argl.Contains("--uninstall")) { Uninstall(argl.Contains("--quiet")); return; }
       // Run from a download / zip: offer to install (or just run). The installed copy, a restart and portable builds skip this.
       if (!argl.Contains("--restarted") && !argl.Contains("--portable") && !Installer.RunningInstalled && !Installer.Portable) {

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.1 — update from inside OPS Bar, click to minimise, extra-monitor fixes, clock fixes
+- **Install updates from inside OPS Bar**: when a new version is out, right-click the OPS button → *Install update* (or Settings → About & Updates → *Check now* / *Install update*). OPS Bar downloads the release from GitHub, checks it against the SHA-256 fingerprint in the release notes, swaps in the new files and restarts itself — no trip to the website. Nothing installs unless you click. (This works for updates *after* 0.5.1; getting to 0.5.1 is one last manual download.)
+- **Click to minimise is back** (on by default): clicking the app that's already in front minimises it, like the Windows taskbar. Settings → Keys & Taskbar to turn it off.
+- **Extra-monitor bars now always reserve their space** in Full mode, so maximised windows stop above the bar instead of going underneath it (the bar used to decide too early, before Windows' taskbars were hidden).
+- **Clock follows Windows' 12/24-hour setting** (it was always 24-hour). Change it in Settings → General → Clock, or right-click the clock.
+- **Right-clicking the clock** now opens a small menu: 12-hour / 24-hour / Match Windows, *Date & time settings* (to set the time or time zone) and *Show Windows' tray for a moment*. Before, a right-click brought Windows' own taskbar up straight away, which looked like OPS Bar had closed.
+- Each extra monitor's bar can put the OPS button and apps on the **left, centre or right** (Settings → Keys & Taskbar → Monitors, one choice per monitor). The default, **Toward the main monitor**, puts them on the edge closest to your main screen — right side on a monitor to the left of it, left side on one to the right, centred above/below — so they're within easy reach. The clock moves to the other end.
+
 ## v0.5.0 — clearer Settings, a bar on every monitor, hide single panels
 - **OPS bar on every monitor** (Settings → Keys & Taskbar → Monitors): each extra monitor gets its own bar with the OPS button, its apps and a clock. By default each bar shows only the apps on its own monitor (untick to see every app everywhere). Where Windows has no taskbar on that monitor, the bar reserves its strip so maximised windows stop above it.
 - **Hide single hub panels** (Settings → Hub): tick/untick System status, Activity log, Discord voice, Notes, Minecraft, Routine, Local node and the mixer one by one. A side with nothing left disappears and the middle gets wider.

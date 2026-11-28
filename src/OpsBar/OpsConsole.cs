@@ -54,6 +54,9 @@ public static class App {
   public static string Dir, LocalPath;
   public static Settings S;
   public static bool PanelOn(string kind) { return S.HiddenPanels == null || !S.HiddenPanels.Contains(kind); }   // Settings > Hub: single panels can be hidden
+  // the bar clocks: Windows' own 12/24-hour choice unless overridden (Settings > General, or right-click a clock)
+  public static bool Clock24 { get { var f = S.ClockFormat ?? "auto"; if (f == "24") return true; if (f == "12") return false; return System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("H"); } }
+  public static string ClockText(DateTime t) { return Clock24 ? t.ToString("HH:mm") : t.ToString("h:mm tt"); }
   public static bool Has(string key) { var d = St.Ops; return d != null && d.ContainsKey(key); }
   public static State St = new State();
   public static MiniBar Bar; public static Hub HubForm;
@@ -154,7 +157,7 @@ public class Greeter : Form {
     Bounds = Screen.PrimaryScreen.Bounds; BackColor = Color.Black; DoubleBuffered = true; Opacity = 0; KeyPreview = true;
     int h = DateTime.Now.Hour;
     string part = h >= 5 && h < 12 ? "GOOD MORNING" : h >= 12 && h < 17 ? "GOOD AFTERNOON" : h >= 17 && h < 23 ? "GOOD EVENING" : "LATE SHIFT";
-    sub = part + "  ·  " + DateTime.Now.ToString("ddd dd MMM yyyy  ·  HH:mm").ToUpper();
+    sub = part + "  ·  " + (DateTime.Now.ToString("ddd dd MMM yyyy") + "  ·  " + App.ClockText(DateTime.Now)).ToUpper();
     MouseClick += (s, e) => Finish(); KeyDown += (s, e) => Finish();
     // both are topmost: never let the hub sit over (or under) the greeting
     Shown += (s, e) => { Current = this; try { if (App.HubForm != null && App.HubForm.Active) App.HubForm.Toggle(); } catch { } };
@@ -250,6 +253,19 @@ public class Greeter : Form {
 // Replaces the Windows taskbar's left part: the real taskbar is stripped to just the system tray (Windhawk),
 // and this bar runs from the left end of the centred strip up to the tray's left edge, so they read as one.
 // [■ OPS] start button | open-app buttons (click = switch/minimise, right-click = menu) | status readouts
+public class BarMenuColors : ProfessionalColorTable {   // dark menus (the check-mark margin is white by default)
+  public override Color MenuItemSelected { get { return Color.FromArgb(40, 40, 40); } }
+  public override Color MenuItemBorder { get { return Th.AmberDim; } }
+  public override Color MenuBorder { get { return Th.Line; } }
+  public override Color ToolStripDropDownBackground { get { return Th.Panel; } }
+  public override Color ImageMarginGradientBegin { get { return Th.Panel; } }
+  public override Color ImageMarginGradientMiddle { get { return Th.Panel; } }
+  public override Color ImageMarginGradientEnd { get { return Th.Panel; } }
+  public override Color CheckBackground { get { return Color.FromArgb(50, 50, 50); } }
+  public override Color CheckSelectedBackground { get { return Color.FromArgb(60, 60, 60); } }
+  public override Color CheckPressedBackground { get { return Color.FromArgb(60, 60, 60); } }
+  public override Color SeparatorDark { get { return Th.Line; } }
+}
 public class MiniBar : Form {
   [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -280,18 +296,19 @@ public class MiniBar : Form {
     menu.Items.Add("Refresh now", null, (s, e) => App.Refresh());
     menu.Items.Add("Play welcome", null, (s, e) => new Greeter().Show());
     menu.Items.Add("Task Manager", null, (s, e) => App.OpenUrl("taskmgr.exe"));
-    var upd = menu.Items.Add("Update available", null, (s, e) => App.OpenUrl(Updater.PageUrl)); upd.Visible = false; upd.ForeColor = Th.Amber;
-    Updater.Found += () => { upd.Text = "Update " + Updater.NewVersion + " available — download…"; upd.Visible = true; };
+    var upd = menu.Items.Add("Update available", null, (s, e) => Updater.Install()); upd.Visible = false; upd.ForeColor = Th.Amber;
+    var updNotes = menu.Items.Add("What's new in the update…", null, (s, e) => App.OpenUrl(Updater.PageUrl)); updNotes.Visible = false;
+    Updater.Found += () => { upd.Text = Updater.CanInstall ? "Install update " + Updater.NewVersion + " (restarts OPS Bar)" : "Update " + Updater.NewVersion + " available — download…"; upd.Visible = true; updNotes.Visible = Updater.CanInstall; };
     menu.Items.Add("Exit OPS Bar", null, (s, e) => Application.Exit());
     taskMenu = new ContextMenuStrip { BackColor = Th.Panel, ForeColor = Th.Text, ShowImageMargin = false, Font = Th.F(9.5f) };
     taskMenu.Items.Add("Switch to", null, (s, e) => Tasks.Activate(menuFor, false));
     taskMenu.Items.Add("Pin into OPS", null, (s, e) => Docker.Pin(menuFor, true));
     taskMenu.Items.Add("Minimise", null, (s, e) => Tasks.Minimise(menuFor));
     taskMenu.Items.Add("Close window", null, (s, e) => Tasks.Close(menuFor));
-    MouseDown += (s, e) => { downTask = IntPtr.Zero; if (e.Button != MouseButtons.Left) return; foreach (var tk in taskHits) if (tk.Key.Contains(e.Location)) { downTask = tk.Value; Tasks.Activate(tk.Value, false); Invalidate(); return; } };   // switch on press, not release: feels instant
+    MouseDown += (s, e) => { downTask = IntPtr.Zero; if (e.Button != MouseButtons.Left) return; foreach (var tk in taskHits) if (tk.Key.Contains(e.Location)) { downTask = tk.Value; Tasks.ClickTask(tk.Value); Invalidate(); return; } };   // switch on press, not release: feels instant
     MouseUp += OnUp; MouseMove += OnMove; MouseLeave += (s, e) => { hover = IntPtr.Zero; Invalidate(); };
     App.Updated += Rebuild;
-    var t = new System.Windows.Forms.Timer { Interval = 500 }; t.Tick += (s, e) => { Tick(); var fl = Path.Combine(App.Dir, "open.flag"); if (File.Exists(fl)) { string m = ""; try { m = File.ReadAllText(fl).Trim(); File.Delete(fl); } catch {} if (m == "discord-setup") new DiscordSetupForm().Show(); else if (m.StartsWith("widget:")) Widgets.Toggle(m.Substring(7)); else if (m == "sidebar-test") MultiBar.Test(); else if (m.StartsWith("settings")) SettingsForm.ShowSingle(m.Length > 9 ? int.Parse(m.Substring(9)) : -1); else if (m.StartsWith("pin:")) { foreach (var t2 in Tasks.List) if (Docker.ProcOf(t2.Hwnd) == m.Substring(4)) { Docker.Pin(t2.Hwnd, false); break; } } else if (m.StartsWith("opendock:")) { foreach (var it in Docker.Items) if (it.Proc == m.Substring(9)) { App.HubForm.SetMode("dock"); if (!App.HubForm.Active) App.HubForm.Toggle(); var hw = it.Hwnd; var tm = new System.Windows.Forms.Timer { Interval = 600 }; tm.Tick += (s3, e3) => { tm.Stop(); App.HubForm.OpenDockedPublic(hw); }; tm.Start(); break; } } else if (m.StartsWith("unpin:")) { foreach (var it in new List<DockItem>(Docker.Items)) if (it.Proc == m.Substring(6)) Docker.Unpin(it.Hwnd); } else if (m == "apps" || m == "files" || m == "home" || m == "dock") { App.HubForm.SetMode(m); if (!App.HubForm.Active) App.HubForm.Toggle(); } else App.HubForm.Toggle(); } var qf = Path.Combine(App.Dir, "quit.flag"); if (File.Exists(qf)) { try { File.Delete(qf); } catch {} App.Diag("quit requested (update)"); Application.Exit(); return; } var gf = Path.Combine(App.Dir, "greet.flag"); if (File.Exists(gf)) { try { File.Delete(gf); } catch {} new Greeter().Show(); } }; t.Start();
+    var t = new System.Windows.Forms.Timer { Interval = 500 }; t.Tick += (s, e) => { Tick(); var fl = Path.Combine(App.Dir, "open.flag"); if (File.Exists(fl)) { string m = ""; try { m = File.ReadAllText(fl).Trim(); File.Delete(fl); } catch {} if (m == "discord-setup") new DiscordSetupForm().Show(); else if (m.StartsWith("widget:")) Widgets.Toggle(m.Substring(7)); else if (m == "update-now") Updater.CheckNow(r => { App.Diag("update-now: " + r); if (Updater.CanInstall) Updater.Install(); }); else if (m.StartsWith("sidebar-test")) MultiBar.Test(m.Length > 13 ? m.Substring(13) : "left"); else if (m.StartsWith("settings")) SettingsForm.ShowSingle(m.Length > 9 ? int.Parse(m.Substring(9)) : -1); else if (m.StartsWith("pin:")) { foreach (var t2 in Tasks.List) if (Docker.ProcOf(t2.Hwnd) == m.Substring(4)) { Docker.Pin(t2.Hwnd, false); break; } } else if (m.StartsWith("opendock:")) { foreach (var it in Docker.Items) if (it.Proc == m.Substring(9)) { App.HubForm.SetMode("dock"); if (!App.HubForm.Active) App.HubForm.Toggle(); var hw = it.Hwnd; var tm = new System.Windows.Forms.Timer { Interval = 600 }; tm.Tick += (s3, e3) => { tm.Stop(); App.HubForm.OpenDockedPublic(hw); }; tm.Start(); break; } } else if (m.StartsWith("unpin:")) { foreach (var it in new List<DockItem>(Docker.Items)) if (it.Proc == m.Substring(6)) Docker.Unpin(it.Hwnd); } else if (m == "apps" || m == "files" || m == "home" || m == "dock") { App.HubForm.SetMode(m); if (!App.HubForm.Active) App.HubForm.Toggle(); } else App.HubForm.Toggle(); } var qf = Path.Combine(App.Dir, "quit.flag"); if (File.Exists(qf)) { try { File.Delete(qf); } catch {} App.Diag("quit requested (update)"); Application.Exit(); return; } var gf = Path.Combine(App.Dir, "greet.flag"); if (File.Exists(gf)) { try { File.Delete(gf); } catch {} new Greeter().Show(); } }; t.Start();
     var tt = new System.Windows.Forms.Timer { Interval = 700 }; tt.Tick += (s, e) => { if (Visible && Tasks.Refresh(Handle)) Invalidate(); }; tt.Start();
     var dt = new System.Windows.Forms.Timer { Interval = 200 }; dt.Tick += (s, e) => { if (Docker.Shown != IntPtr.Zero) Docker.Tick(); }; dt.Start();
     var trayT = new System.Threading.Timer(_ => { var r = TrayProbe.Find(); if (r != Tray) { Tray = r; try { BeginInvoke((Action)Place); } catch {} } }, null, 500, 3000);
@@ -305,7 +322,20 @@ public class MiniBar : Form {
     MouseDown += (s, e) => { foreach (var th in trayHits) if (th.Key.Contains(e.Location)) { OpsTray.Down(th.Value, e.Button, RectangleToScreen(th.Key)); return; } };   // Overlay also repairs a crashed Full session
   }
   public static bool Full { get { return (App.S.TaskbarMode ?? "").ToLowerInvariant() == "full"; } }
-  public void ShowMenuAt(Point screen) { menu.Show(screen); }   // the other monitors' bars use the same menu
+  public void ShowMenuAt(Point screen) { menu.Show(screen); }
+  // right-click on any bar clock: 12/24-hour, Windows date & time settings, and the (now clearly named) tray peek
+  public static ContextMenuStrip ClockMenu(Action changed) {
+    var m = new ContextMenuStrip { BackColor = Th.Panel, ForeColor = Th.Text, Font = Th.F(9.5f), Renderer = new ToolStripProfessionalRenderer(new BarMenuColors()) };
+    var f = App.S.ClockFormat ?? "auto";
+    foreach (var o in new[] { new[] { "12", "12-hour clock (3:45 PM)" }, new[] { "24", "24-hour clock (15:45)" }, new[] { "auto", "Match Windows" } }) {
+      var v = o[0]; var it = new ToolStripMenuItem(o[1]) { Checked = f == v, ForeColor = Th.Text };
+      it.Click += (s, e) => { App.S.ClockFormat = v; App.S.Save(); if (changed != null) changed(); MultiBar.RepaintAll(); }; m.Items.Add(it);
+    }
+    m.Items.Add(new ToolStripSeparator());
+    m.Items.Add(new ToolStripMenuItem("Date && time settings (set the time, time zone)…", null, (s, e) => App.OpenUrl("ms-settings:dateandtime")) { ForeColor = Th.Text });
+    if (Full) m.Items.Add(new ToolStripMenuItem("Show Windows' tray for a moment", null, (s, e) => TaskbarCtl.Peek()) { ForeColor = Th.Text });
+    return m;
+  }   // the other monitors' bars use the same menu
   Rectangle trayBtnR, clockR, qsR, moreR; string lastClock = "";
   List<KeyValuePair<Rectangle, ManagedShell.WindowsTray.NotifyIcon>> trayHits = new List<KeyValuePair<Rectangle, ManagedShell.WindowsTray.NotifyIcon>>();
   ManagedShell.WindowsTray.NotifyIcon trayHover; List<ManagedShell.WindowsTray.NotifyIcon> trayMore = new List<ManagedShell.WindowsTray.NotifyIcon>();
@@ -386,7 +416,7 @@ public class MiniBar : Form {
   void Tick() {
     TaskbarCtl.Tick();
     bool show = DateTime.Now >= hiddenUntil && !FullScreenApp() && !TaskbarCtl.Peeking;   // during a tray peek Windows' own taskbar has the bottom edge
-    if (Full) { var ck = DateTime.Now.ToString("HH:mm"); if (ck != lastClock) { lastClock = ck; Invalidate(); } }
+    if (Full) { var ck = App.ClockText(DateTime.Now); if (ck != lastClock) { lastClock = ck; Invalidate(); } }
     if (show && !Visible) { Show(); Place(); } else if (!show && Visible && !App.HubForm.Active) Hide();
     if (show && Visible) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x2 | 0x1 | 0x10);   // stay above the (invisible, full-width) taskbar window
     FrameTray();
@@ -410,7 +440,7 @@ public class MiniBar : Form {
   void OnUp(object s, MouseEventArgs e) {
     if (Full) {
       foreach (var t in trayHits) if (t.Key.Contains(e.Location)) { OpsTray.Up(t.Value, e.Button, RectangleToScreen(t.Key)); return; }
-      if (clockR.Contains(e.Location)) { if (e.Button == MouseButtons.Right) TaskbarCtl.Peek(); else TaskbarCtl.WinKey(0x4E); return; }   // Win+N: calendar + notifications
+      if (clockR.Contains(e.Location)) { if (e.Button == MouseButtons.Right) ClockMenu(() => Invalidate()).Show(Cursor.Position); else TaskbarCtl.WinKey(0x4E); return; }   // Win+N: calendar + notifications; right-click = clock menu (used to peek Windows' taskbar, which looked like OPS had closed)
       if (qsR.Contains(e.Location)) { TaskbarCtl.WinKey(0x41); return; }                                                                  // Win+A: Quick Settings
       if (moreR.Contains(e.Location)) { ShowTrayMore(); return; }
       if (trayBtnR.Contains(e.Location)) { TaskbarCtl.Peek(); return; }   // fallback when OPS's own tray couldn't start
@@ -440,7 +470,7 @@ public class MiniBar : Form {
     // status readouts on the right
     int rightEdge = W;
     if (Full) {   // Windows' taskbar is hidden: own clock + a TRAY button that peeks it
-      var now = DateTime.Now; string tm = now.ToString("HH:mm"), dt = now.ToString("ddd dd MMM").ToUpper();
+      var now = DateTime.Now; string tm = App.ClockText(now), dt = now.ToString("ddd dd MMM").ToUpper();
       int cw = (int)Math.Max(g.MeasureString(tm, fontB).Width, g.MeasureString(dt, fontT).Width) + 16;
       clockR = new Rectangle(W - cw - 8, 4, cw, H - 8);
       Term.Text(g, tm, fontB, Th.Amber, clockR.Left + 8, H / 2 - 16); Term.Text(g, dt, fontT, Th.Muted, clockR.Left + 8, H / 2 + 1);
@@ -723,6 +753,12 @@ public static class Tasks {
     SetWindowPos(h, new IntPtr(-2), pa.Left + (pa.Width - w) / 2, pa.Top + (pa.Height - hh) / 2, w, hh, 0x10);
   }
   public static void Minimise(IntPtr h) { ShowWindow(h, 6); }
+  // a click on a taskbar button: the app already in front gets minimised (Settings: ClickMinimizes), anything else comes forward.
+  // The bars never take focus (WS_EX_NOACTIVATE), so the foreground window at press time is the app the user was using.
+  public static void ClickTask(IntPtr h) {
+    if (App.S.ClickMinimizes && h == GetForegroundWindow() && !IsIconic(h)) { ShowWindow(h, 6); return; }
+    Activate(h, false);
+  }
   public static void Close(IntPtr h) { PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero); }
 }
 
@@ -1126,7 +1162,7 @@ public class Hub : Form {
       }
     } else Term.Text(g, "v" + Application.ProductVersion.Split('+')[0] + "  //  COMMAND DECK", Term.Small, Th.Muted, 120, 15);
     bool link = App.St.Ops != null && (DateTime.Now - App.St.OpsAt).TotalSeconds < 90;
-    Term.RText(g, DateTime.Now.ToString("HH:mm:ss") + "   " + (App.S.HasFeed ? (link ? "LINK ▲ " + FeedHost() : "LINK ▼ OFFLINE") : "LOCAL ● " + Environment.MachineName.ToUpperInvariant()), Term.Body, link ? Th.Text : Th.Bad, W - 80, 14);
+    Term.RText(g, DateTime.Now.ToString(App.Clock24 ? "HH:mm:ss" : "h:mm:ss tt") + "   " + (App.S.HasFeed ? (link ? "LINK ▲ " + FeedHost() : "LINK ▼ OFFLINE") : "LOCAL ● " + Environment.MachineName.ToUpperInvariant()), Term.Body, link ? Th.Text : Th.Bad, W - 80, 14);
     var cr = new Rectangle(W - 52, 9, 32, 26); using (var b = new SolidBrush(Color.FromArgb(200, 10, 10, 10))) g.FillRectangle(b, cr);
     using (var p = new Pen(Th.Line)) { g.DrawRectangle(p, cr); g.DrawLine(p, 14, H - 2, W - 14, H - 2); }
     Term.Text(g, "X", Term.Body, Th.Amber, cr.Left + 11, cr.Top + 6);

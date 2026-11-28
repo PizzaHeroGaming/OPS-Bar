@@ -1,4 +1,4 @@
-﻿// User settings, stored as %LOCALAPPDATA%\OPSBar\settings.json.
+// User settings, stored as %LOCALAPPDATA%\OPSBar\settings.json.
 // Defaults are safe for a brand-new user: no network feed, no Win-key takeover, no Wave Link auto-start.
 using System;
 using System.Collections.Generic;
@@ -17,9 +17,12 @@ namespace Ops {
 
     // ---- keys
     public string Hotkey { get; set; } = "Ctrl+Alt+O";   // opens/closes the hub
-    public bool WinKeyOpens { get; set; } = false;       // a lone Win key press opens OPS instead of the Start menu
+    public string ClockFormat { get; set; } = "auto";     // auto (follow Windows) | 12 | 24
+    public bool WinKeyOpens { get; set; } = false;
+    public bool ClickMinimizes { get; set; } = true;     // clicking the app that's already in front minimises it (like Windows)       // a lone Win key press opens OPS instead of the Start menu
     public bool BarAllMonitors { get; set; } = false;    // an OPS bar on every monitor (not just the main one)
     public bool BarOwnApps { get; set; } = true;         // ...and each bar shows only the apps on its own monitor
+    public Dictionary<string, string> BarAlign { get; set; } = new Dictionary<string, string>();   // per extra monitor (device name): auto | left | center | right
 
     // ---- hub
     public string HomeUrl { get; set; } = "";            // web page shown in the HOME tab (empty = no HOME tab)
@@ -57,6 +60,7 @@ namespace Ops {
       if (s == null) s = new Settings();
       if (s.Links == null) s.Links = new List<QuickLink>();
       if (s.HiddenPanels == null) s.HiddenPanels = new List<string>();
+      if (s.BarAlign == null) s.BarAlign = new Dictionary<string, string>();
       s.Path_ = path;
       if (!File.Exists(path)) s.Save();   // first run: write the defaults so the user can see/edit them
       return s;

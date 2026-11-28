@@ -1,4 +1,4 @@
-// Release plumbing: crash reports, the update check, and the first-run welcome.
+﻿// Release plumbing: crash reports, the update check, and the first-run welcome.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -51,19 +51,27 @@ namespace Ops {
     public static void OpenFolder() { try { Directory.CreateDirectory(Folder); Process.Start("explorer.exe", "\"" + Folder + "\""); } catch { } }
   }
 
-  // ------------------------------------------------------------------ update check: GitHub "latest release" of Settings.UpdateRepo ("owner/repo")
-  // Only reads public release info (no data about this PC is sent beyond a plain "OPSBar/<version>" user agent). Never installs by itself.
+  // ------------------------------------------------------------------ update check + in-app install: GitHub "latest release" of Settings.UpdateRepo
+  // Only reads public release info (no data about this PC is sent beyond a plain "OPSBar/<version>" user agent).
+  // Installing only ever happens when the user clicks "Install update": the release zip is downloaded over HTTPS from GitHub,
+  // checked against the SHA-256 printed in the release notes, unpacked to %TEMP%, and the NEW OPSBar.exe is started with
+  // --apply-update: it waits for this copy to exit, copies itself over the old files, and starts OPS Bar again.
   public static class Updater {
-    public static string NewVersion, PageUrl;
+    public static string NewVersion, PageUrl, AssetUrl, Sha256;
     public static event Action Found;
+    public static bool Busy { get; private set; }
     static System.Threading.Timer timer;
 
     public static void Start() {
+      CleanTemp();
       if (!App.S.UpdateCheck || string.IsNullOrWhiteSpace(App.S.UpdateRepo)) return;
-      timer = new System.Threading.Timer(_ => Check(), null, TimeSpan.FromSeconds(30), TimeSpan.FromHours(12));
+      timer = new System.Threading.Timer(_ => Check(false), null, TimeSpan.FromSeconds(30), TimeSpan.FromHours(12));
+    }
+    public static void CheckNow(Action<string> done) {   // Settings > About: "Check now"
+      ThreadPool.QueueUserWorkItem(_ => { var r = Check(true); try { App.Bar.BeginInvoke((Action)(() => done(r))); } catch { } });
     }
 
-    static void Check() {
+    static string Check(bool manual) {
       try {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         var req = (HttpWebRequest)WebRequest.Create("https://api.github.com/repos/" + App.S.UpdateRepo.Trim().Trim('/') + "/releases/latest");
@@ -72,12 +80,92 @@ namespace Ops {
         var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(body);
         var tag = Convert.ToString(d["tag_name"]).TrimStart('v', 'V'); var page = Convert.ToString(d["html_url"]);
         Version latest, mine;
-        if (!Version.TryParse(Pad(tag), out latest) || !Version.TryParse(Pad(Application.ProductVersion), out mine)) return;
-        if (latest <= mine || tag == NewVersion) return;
-        NewVersion = tag; PageUrl = page;
-        App.Diag("update available: " + tag);
-        try { App.Bar.BeginInvoke((Action)(() => { Feed.Add(DateTime.Now, "SYS", "update " + tag + " available - right-click OPS to get it", true); if (Found != null) Found(); })); } catch { }
-      } catch (Exception e) { App.Diag("update check: " + e.Message); }
+        if (!Version.TryParse(Pad(tag), out latest) || !Version.TryParse(Pad(Application.ProductVersion), out mine)) return "Couldn't read the version numbers.";
+        if (latest <= mine) return "You're up to date (" + Pad(Application.ProductVersion) + ").";
+        // the zip: OPSBar-<ver>.zip, else OPSBar.zip; its fingerprint from the release notes ("SHA-256: <64 hex>")
+        string asset = null;
+        foreach (var o in State.L(d, "assets")) { var n = State.S(o, "name") ?? ""; var u = State.S(o, "browser_download_url");
+          if (n.Equals("OPSBar-" + tag + ".zip", StringComparison.OrdinalIgnoreCase)) asset = u; else if (asset == null && n.Equals("OPSBar.zip", StringComparison.OrdinalIgnoreCase)) asset = u; }
+        var m = System.Text.RegularExpressions.Regex.Match(Convert.ToString(d.ContainsKey("body") ? d["body"] : ""), "SHA-?256:\\s*([0-9a-fA-F]{64})");
+        bool isNew = tag != NewVersion;
+        NewVersion = tag; PageUrl = page; AssetUrl = asset; Sha256 = m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
+        if (isNew) {
+          App.Diag("update available: " + tag + (asset == null ? " (no zip attached)" : ""));
+          try { App.Bar.BeginInvoke((Action)(() => { Feed.Add(DateTime.Now, "SYS", "update " + tag + " available - right-click OPS > Install update", true); if (Found != null) Found(); })); } catch { }
+        }
+        return "Version " + tag + " is available.";
+      } catch (Exception e) { App.Diag("update check: " + e.Message); return "Couldn't reach GitHub: " + e.Message; }
+    }
+
+    public static bool CanInstall { get { return AssetUrl != null && Sha256 != null && !Busy; } }
+    static string TempRoot { get { return Path.Combine(Path.GetTempPath(), "OPSBar-update"); } }
+    static void CleanTemp() {   // leftovers of the last update (we never run from there by now)
+      try { if (Directory.Exists(TempRoot) && !Application.StartupPath.StartsWith(TempRoot, StringComparison.OrdinalIgnoreCase)) Directory.Delete(TempRoot, true); } catch { }
+    }
+
+    // ---- install (UI thread; the work happens on a pool thread behind a small progress window)
+    public static void Install() {
+      if (!CanInstall) { if (PageUrl != null) App.OpenUrl(PageUrl); return; }
+      Busy = true; var win = new UpdateForm(NewVersion); win.Show();
+      string url = AssetUrl, sha = Sha256, ver = NewVersion;
+      ThreadPool.QueueUserWorkItem(_ => {
+        string err = null, newExe = null, applier = null, newDir = null;
+        try {
+          ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+          var dir = Path.Combine(TempRoot, ver); if (Directory.Exists(dir)) Directory.Delete(dir, true); Directory.CreateDirectory(dir);
+          var zip = Path.Combine(dir, "OPSBar.zip");
+          win.Status("Downloading " + ver + "…");
+          using (var wc = new WebClient()) { wc.Headers[HttpRequestHeader.UserAgent] = "OPSBar/" + Application.ProductVersion;
+            wc.DownloadProgressChanged += (s, e) => win.Status("Downloading " + ver + "…  " + e.ProgressPercentage + "%");
+            var t = wc.DownloadFileTaskAsync(url, zip); t.Wait(); }
+          win.Status("Checking the download…");
+          string got; using (var f = File.OpenRead(zip)) using (var h = System.Security.Cryptography.SHA256.Create()) got = BitConverter.ToString(h.ComputeHash(f)).Replace("-", "").ToLowerInvariant();
+          if (got != sha) throw new Exception("the download doesn't match the release's SHA-256 fingerprint (got " + got.Substring(0, 12) + "…). Nothing was changed.");
+          win.Status("Unpacking…");
+          var x = Path.Combine(dir, "files"); System.IO.Compression.ZipFile.ExtractToDirectory(zip, x);
+          foreach (var e2 in Directory.GetFiles(x, "OPSBar.exe", SearchOption.AllDirectories)) { newExe = e2; break; }
+          if (newExe == null) throw new Exception("the download has no OPSBar.exe in it. Nothing was changed.");
+          // the copying is done by a copy of THIS version (so it works whatever the new version's code is)
+          var ap = Path.Combine(dir, "apply"); Directory.CreateDirectory(ap);
+          File.Copy(Application.ExecutablePath, Path.Combine(ap, "OPSBar.exe"), true);
+          var cfg = Application.ExecutablePath + ".config"; if (File.Exists(cfg)) File.Copy(cfg, Path.Combine(ap, "OPSBar.exe.config"), true);
+          File.WriteAllText(Path.Combine(ap, "portable"), "");   // never offer setup from here
+          applier = Path.Combine(ap, "OPSBar.exe"); newDir = Path.GetDirectoryName(newExe);
+        } catch (Exception e) { err = e is AggregateException && e.InnerException != null ? e.InnerException.Message : e.Message; }
+        try { App.Bar.BeginInvoke((Action)(() => {
+          if (err != null) { Busy = false; win.Fail("Update failed: " + err); App.Diag("update failed: " + err); return; }
+          win.Status("Restarting OPS Bar…");
+          App.Diag("update " + ver + ": applying from " + newDir);
+          Process.Start(new ProcessStartInfo(applier, "--apply-update \"" + newDir + "\" \"" + Application.StartupPath + "\" " + Process.GetCurrentProcess().Id) { UseShellExecute = false });
+          Application.Exit();   // the new copy waits for us, replaces the files, starts OPS Bar again
+        })); } catch { }
+      });
+    }
+
+    // ---- the applier: OPSBar.exe --apply-update "<new files>" "<install folder>" <old pid>  (a copy of the old version in %TEMP%,
+    //      runs before any window or mutex): waits for OPS Bar to exit, copies the new files over, starts it again
+    public static void Apply(string src, string target, int pid) {
+      var log = Path.Combine(Installer.DataDir, "update.log");
+      Action<string> L = msg => { try { File.AppendAllText(log, DateTime.Now.ToString("s") + " " + msg + "\r\n"); } catch { } };
+      try {
+        try { var old = Process.GetProcessById(pid); old.WaitForExit(20000); } catch { }   // gone already = fine
+        L("applying update from " + src + " to " + target);
+        for (int attempt = 1; ; attempt++) {   // web view helpers of the old copy can hold a dll for a moment: retry
+          try {
+            foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories)) {
+              var rel = f.Substring(src.Length).TrimStart('\\'); if (rel.Equals("portable", StringComparison.OrdinalIgnoreCase)) continue; var dst = Path.Combine(target, rel);
+              Directory.CreateDirectory(Path.GetDirectoryName(dst)); File.Copy(f, dst, true);
+            }
+            break;
+          } catch (Exception e) { if (attempt >= 15) throw; L("copy attempt " + attempt + ": " + e.Message); Thread.Sleep(1000); }
+        }
+        L("update copied; starting " + Path.Combine(target, "OPSBar.exe"));
+        Process.Start(new ProcessStartInfo(Path.Combine(target, "OPSBar.exe"), "--restarted") { UseShellExecute = false, WorkingDirectory = target });
+      } catch (Exception e) {
+        L("UPDATE FAILED: " + e);
+        try { Process.Start(new ProcessStartInfo(Path.Combine(target, "OPSBar.exe"), "--restarted") { UseShellExecute = false, WorkingDirectory = target }); } catch { }   // never leave the user without OPS
+        MessageBox.Show("OPS Bar couldn't finish updating:\n" + e.Message + "\n\nYour current version was started again. Details: " + log, "OPS Bar");
+      }
     }
     static string Pad(string v) { v = v.Split('-', '+')[0]; return v.IndexOf('.') < 0 ? v + ".0" : v; }   // "0.2.0+abc" / "v1" -> comparable
   }
@@ -139,5 +227,21 @@ namespace Ops {
       for (int i = 0; i < 3; i++) if (themes[i].Checked) s.Theme = ThemeIds[i];
       s.WinKeyOpens = winKey.Checked; s.Greeting = greet.Checked; s.FirstRunDone = true; s.Save();
     }
+  }
+
+  public class UpdateForm : Form {
+    readonly Label msg; readonly Button close;
+    public UpdateForm(string ver) {
+      Text = "OPS Bar — Update"; StartPosition = FormStartPosition.CenterScreen; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; TopMost = true;
+      try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+      BackColor = Th.Bg; ForeColor = Th.Text; Font = Th.F(9.5f); ClientSize = new Size(460, 130); AutoScaleMode = AutoScaleMode.Dpi;
+      Controls.Add(new Label { Text = "OPS BAR // UPDATE TO " + ver, Font = Th.F(11f, true), ForeColor = Th.Amber, AutoSize = true, Location = new Point(18, 14) });
+      msg = new Label { Text = "Starting…", ForeColor = Th.Text, AutoSize = false, Location = new Point(18, 46), Size = new Size(424, 40) };
+      close = new Button { Text = "Close", FlatStyle = FlatStyle.Flat, BackColor = Th.Panel, ForeColor = Th.Text, Location = new Point(362, 92), Size = new Size(80, 28), Visible = false };
+      close.FlatAppearance.BorderColor = Th.Line; close.Click += (o, e) => Close();
+      Controls.Add(msg); Controls.Add(close);
+    }
+    public void Status(string t) { try { BeginInvoke((Action)(() => msg.Text = t)); } catch { } }
+    public void Fail(string t) { msg.Text = t; msg.ForeColor = Th.Bad; msg.Height = 44; close.Visible = true; }
   }
 }

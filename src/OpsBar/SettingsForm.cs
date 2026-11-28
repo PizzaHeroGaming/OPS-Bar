@@ -1,4 +1,4 @@
-﻿// Settings window: edits settings.json; "Save & restart" applies everything by restarting OPS Bar.
+// Settings window: edits settings.json; "Save & restart" applies everything by restarting OPS Bar.
 // v0.5 (2026-11-27): split into tabs (left column) so each page is short; every page starts with one line saying what it's for.
 using System;
 using System.Collections.Generic;
@@ -10,10 +10,11 @@ using System.Windows.Forms;
 namespace Ops {
   public class SettingsForm : Form {
     readonly Settings s;
-    ComboBox theme, hubScale; Panel swatch; Label accentLbl; string accent;
+    ComboBox theme, hubScale, clockFmt; Panel swatch; Label accentLbl; string accent;
     TextBox hotkey, homeUrl, feedUrl, feedLabel, greetName;
-    CheckBox winKey, greeting, wlMixer, wlStart, updCheck, mixOn, allMon, ownApps;
-    readonly Dictionary<string, CheckBox> panelChecks = new Dictionary<string, CheckBox>(); ComboBox tbMode; TextBox updRepo;
+    CheckBox clickMin, winKey, greeting, wlMixer, wlStart, updCheck, mixOn, allMon, ownApps;
+    readonly Dictionary<string, CheckBox> panelChecks = new Dictionary<string, CheckBox>();
+    readonly Dictionary<string, ComboBox> alignBoxes = new Dictionary<string, ComboBox>(); ComboBox tbMode; TextBox updRepo;
     DataGridView links;
     readonly Dictionary<string, CheckBox> widgetChecks = new Dictionary<string, CheckBox>();
 
@@ -66,6 +67,10 @@ namespace Ops {
       hubScale.SelectedIndex = Math.Max(0, Math.Min(4, (int)Math.Round((s.HubScale - 50) / 25.0)));
       p1.Controls.Add(Row("Hub size", hubScale));
       p1.Controls.Add(Hint("100 % fills your screen. Smaller = a compact hub; bigger = larger text and panels."));
+      clockFmt = Combo(250); clockFmt.Items.AddRange(new object[] { "Match Windows", "12-hour (3:45 PM)", "24-hour (15:45)" });
+      clockFmt.SelectedIndex = s.ClockFormat == "12" ? 1 : s.ClockFormat == "24" ? 2 : 0;
+      p1.Controls.Add(Row("Clock", clockFmt));
+      p1.Controls.Add(Hint("Also: right-click the clock on the bar. To change the actual time or time zone, use Windows' Date & time settings (in that same right-click menu)."));
       p1.Controls.Add(Sub("WELCOME SCREEN"));
       greeting = Check("Show a welcome screen once after each PC start", s.Greeting); p1.Controls.Add(greeting);
       greetName = Box(s.GreetingName, 200); p1.Controls.Add(Row("Name to greet", greetName));
@@ -79,11 +84,24 @@ namespace Ops {
       p2.Controls.Add(Hint("Click the box, then press the keys you want (needs Ctrl, Alt, Shift or Win plus a key)."));
       winKey = Check("Windows key opens OPS instead of the Start menu", s.WinKeyOpens); p2.Controls.Add(winKey);
       p2.Controls.Add(Hint("The real Start menu is still on Ctrl+Esc. Games in exclusive full screen keep their Windows key."));
+      clickMin = Check("Clicking the app that's already in front minimises it", s.ClickMinimizes); p2.Controls.Add(clickMin);
+      p2.Controls.Add(Hint("Like the Windows taskbar. Untick to make a click only ever bring an app forward (Minimise is also in each app's right-click menu)."));
       p2.Controls.Add(Sub("MONITORS"));
       allMon = Check("Show the OPS bar on every monitor", s.BarAllMonitors); p2.Controls.Add(allMon);
       ownApps = Check("Each bar shows only the apps on its own monitor", s.BarOwnApps); p2.Controls.Add(ownApps);
       p2.Controls.Add(Hint("Extra monitors get their own bar with the OPS button, their apps and a clock" + (Screen.AllScreens.Length > 1 ? "" : " (you have one monitor right now — this kicks in when you plug in another)") + ". Untick the second box to see every app on every bar."));
-      allMon.CheckedChanged += (o, e) => ownApps.Enabled = allMon.Checked; ownApps.Enabled = allMon.Checked;
+      int mi = 2;
+      foreach (var sc in Screen.AllScreens) {
+        if (sc.Primary) continue; var dev = sc.DeviceName; var side = MultiBar.Side(sc);
+        var cb = Combo(250); cb.Items.AddRange(new object[] { "Toward the main monitor", "Left", "Centre", "Right" });
+        string cur; if (!s.BarAlign.TryGetValue(dev, out cur)) cur = "auto";
+        cb.SelectedIndex = cur == "left" ? 1 : cur == "center" ? 2 : cur == "right" ? 3 : 0;
+        alignBoxes[dev] = cb;
+        p2.Controls.Add(Row("Monitor " + mi++ + " (" + (side == "main" ? "main" : side) + ")", cb));
+      }
+      if (alignBoxes.Count > 0) p2.Controls.Add(Hint("Where the OPS button and apps sit on that monitor's bar. \"Toward the main monitor\" puts them on the edge closest to it, so they're easy to reach (right side on a left monitor)."));
+      allMon.CheckedChanged += (o, e) => { ownApps.Enabled = allMon.Checked; foreach (var c in alignBoxes.Values) c.Enabled = allMon.Checked; };
+      ownApps.Enabled = allMon.Checked; foreach (var c in alignBoxes.Values) c.Enabled = allMon.Checked;
       p2.Controls.Add(Sub("TASKBAR"));
       tbMode = Combo(PageW - 160);
       tbMode.Items.AddRange(new object[] { "Overlay — OPS sits on top, Windows is unchanged", "Full — OPS replaces the Windows taskbar" });
@@ -162,7 +180,16 @@ namespace Ops {
       var p8 = Page("ABOUT & UPDATES", "Version, updates, your files, and uninstalling.");
       p8.Controls.Add(new Label { Text = "OPS Bar " + Application.ProductVersion.Split('+')[0], Font = Th.F(11f, true), ForeColor = Th.Text, AutoSize = true, Margin = new Padding(0, 0, 0, 8) });
       updCheck = Check("Tell me when a new version is out (checks twice a day)", s.UpdateCheck); p8.Controls.Add(updCheck);
-      p8.Controls.Add(Hint("A notice appears in the OPS button's right-click menu. Nothing downloads or installs by itself."));
+      p8.Controls.Add(Hint("When there's a new version, right-click the OPS button → Install update, or use the button below. OPS Bar downloads it from GitHub, checks its fingerprint and restarts itself — nothing installs unless you click."));
+      var updRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 0) };
+      var updState = new Label { AutoSize = true, ForeColor = Th.Muted, Margin = new Padding(6, 7, 0, 0), Text = Updater.NewVersion != null ? "Version " + Updater.NewVersion + " is available." : "" };
+      Button installBtn = null;
+      installBtn = Btn("Install update", () => { if (Updater.CanInstall) { Close(); Updater.Install(); } else if (Updater.PageUrl != null) App.OpenUrl(Updater.PageUrl); });
+      installBtn.ForeColor = Th.Amber; installBtn.Visible = Updater.NewVersion != null;
+      Button checkBtn = null;
+      checkBtn = Btn("Check now", () => { checkBtn.Enabled = false; updState.Text = "Checking…"; Updater.CheckNow(r => { if (IsDisposed) return; checkBtn.Enabled = true; updState.Text = r; installBtn.Visible = Updater.NewVersion != null; }); });
+      updRow.Controls.Add(checkBtn); updRow.Controls.Add(installBtn); updRow.Controls.Add(updState);
+      p8.Controls.Add(updRow);
       updRepo = Box(s.UpdateRepo, 260); p8.Controls.Add(Row("Update source", updRepo));
       p8.Controls.Add(Hint("GitHub owner/repo to check — leave as it is unless you build your own copy."));
       p8.Controls.Add(Sub("YOUR FILES"));
@@ -264,7 +291,10 @@ namespace Ops {
       Func<string, bool> on = k => panelChecks[k].Checked;
       s.ShowLeftDeck = on("sys") || on("log");
       s.ShowRightDeck = on("discord") || on("notes") || (on("mc") && App.Has("mc")) || (on("routine") && App.Has("routine")) || (on("local") && App.St.Local != null);
+      s.ClockFormat = new[] { "auto", "12", "24" }[Math.Max(0, clockFmt.SelectedIndex)];
+      s.ClickMinimizes = clickMin.Checked;
       s.BarAllMonitors = allMon.Checked; s.BarOwnApps = ownApps.Checked;
+      foreach (var kv in alignBoxes) s.BarAlign[kv.Key] = new[] { "auto", "left", "center", "right" }[Math.Max(0, kv.Value.SelectedIndex)];
       s.Theme = (string)theme.SelectedItem; s.Accent = accent; s.Hotkey = hotkey.Text; s.WinKeyOpens = winKey.Checked;
       s.HomeUrl = homeUrl.Text.Trim(); s.FeedUrl = feedUrl.Text.Trim(); s.FeedLabel = string.IsNullOrWhiteSpace(feedLabel.Text) ? "SERVER" : feedLabel.Text.Trim();
       s.Greeting = greeting.Checked; s.GreetingName = greetName.Text.Trim(); s.WaveLinkMixer = wlMixer.Checked; s.WaveLinkAutoStart = wlStart.Checked;
