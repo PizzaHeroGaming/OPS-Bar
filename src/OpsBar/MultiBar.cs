@@ -107,27 +107,45 @@ namespace Ops {
 
     public void Place() {
       var sc = Scr; if (sc == null) return;
-      var b = sc.Bounds; int band = b.Bottom - sc.WorkingArea.Bottom;
-      if (TestLift > 0) { Bounds = new Rectangle(b.Left + 8, sc.WorkingArea.Bottom - TestLift, b.Width - 16, 40); Invalidate(); return; }
-      if (!appbar && band >= 30 && !MiniBar.Full) {   // Overlay mode with a Windows taskbar here: sit over it, like the main bar does
-        int h = Math.Max(30, band - 8); Bounds = new Rectangle(b.Left + 8, b.Bottom - band + (band - h) / 2, b.Width - 16, h);
+      var b = sc.Bounds; var wa = WorkArea(sc); int band = b.Bottom - wa.Bottom;
+      if (TestLift > 0) { Bounds = new Rectangle(b.Left + 8, wa.Bottom - TestLift, b.Width - 16, 40); Invalidate(); return; }
+      // How much of the bottom does WINDOWS (not us) keep free here? Its taskbar on this monitor keeps its strip even while
+      // it's hidden in Full mode (tester screenshot 2026-11-28: maximised windows stopped ~60 px above the bar because we
+      // reserved a second strip on top of Windows' one). So: Windows holds a strip -> sit inside it, reserve nothing;
+      // it holds none -> reserve our own. Re-checked every tick, so it follows Windows hiding/showing its taskbar.
+      int other = appbar ? band - reserved.Height : band;
+      if (other >= 30) {
+        if (appbar) Release();
+        int h = Math.Max(30, Math.Min(other, 48) - 8); Bounds = new Rectangle(b.Left + 8, b.Bottom - other + (other - h) / 2, b.Width - 16, h);
       } else Bounds = Reserve(b, 44);
       Invalidate();
     }
     // reserve the bottom strip of this monitor (app bar), so maximised windows end above the bar
     Rectangle Reserve(Rectangle b, int height) {
       var want = new Rectangle(b.Left, b.Bottom - height, b.Width, height);
-      if (appbar && reserved == want) return want;
+      if (appbar && reserved.Height > 0 && reserved.Bottom <= want.Bottom && reserved.Left == want.Left && reserved.Width == want.Width) return reserved;
       var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = Handle, uEdge = 3 };
       if (!appbar) { d.uCallbackMessage = RegisterWindowMessage("OPSBarSideAppBarMsg"); SHAppBarMessage(0, ref d); appbar = true; }
       d.rc = new MultiBar.RECT { L = b.Left, R = b.Right, T = b.Bottom - height, B = b.Bottom };
       SHAppBarMessage(2, ref d); d.rc.T = d.rc.B - height; SHAppBarMessage(3, ref d);
-      reserved = want; return want;
+      reserved = new Rectangle(d.rc.L, d.rc.T, d.rc.R - d.rc.L, d.rc.B - d.rc.T);   // where Windows actually gave us the strip
+      if (reserved.Height <= 0) reserved = want;
+      return reserved;
     }
     public void Release() {
       if (!appbar) return;
       try { var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = Handle }; SHAppBarMessage(1, ref d); } catch { }
-      appbar = false;
+      appbar = false; reserved = Rectangle.Empty;
+    }
+    // the monitor's current work area straight from Windows (Screen.WorkingArea can lag behind app-bar changes)
+    [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int cbSize; public MultiBar.RECT rcMonitor, rcWork; public int dwFlags; }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(Point pt, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr h, ref MONITORINFO mi);
+    static Rectangle WorkArea(Screen sc) {
+      var mi = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+      var c = new Point(sc.Bounds.Left + sc.Bounds.Width / 2, sc.Bounds.Top + sc.Bounds.Height / 2);
+      if (GetMonitorInfo(MonitorFromPoint(c, 2), ref mi)) return new Rectangle(mi.rcWork.L, mi.rcWork.T, mi.rcWork.R - mi.rcWork.L, mi.rcWork.B - mi.rcWork.T);
+      return sc.WorkingArea;
     }
 
     public void Tick() {

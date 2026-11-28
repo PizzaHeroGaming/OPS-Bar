@@ -994,16 +994,7 @@ public class Hub : Form {
     frame = new Panel { Dock = DockStyle.Fill, BackColor = Th.Bg, Padding = new Padding(Zm.P(10), Zm.P(18), Zm.P(10), Zm.P(10)) };
     frame.Paint += (s, e) => { e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit; if (Zm.Z != 1f) e.Graphics.ScaleTransform(Zm.Z, Zm.Z); Term.Box(e.Graphics, new Rectangle(2, 9, (int)(frame.Width / Zm.Z) - 5, (int)(frame.Height / Zm.Z) - 12), "06", tabs == null || tabs.Mode == "home" ? "VIEWPORT" : tabs.Mode == "apps" ? "LAUNCHER" : "FILES", tabs != null && tabs.Mode == "home" && web != null && web.Source != null ? Term.Cut(web.Source.Host + web.Source.AbsolutePath, 70).ToUpper() : tabs != null && tabs.Mode == "apps" ? "TYPE TO SEARCH" : "", false); };
     tabs = new Tabs { Dock = DockStyle.Top, Height = Zm.P(30) };
-    web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Th.Bg };
-    web.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = Path.Combine(App.Dir, "webview") };
-    web.CoreWebView2InitializationCompleted += (s, e) => {
-      if (!e.IsSuccess) { Feed.Add(DateTime.Now, "ERR", "web view failed: " + e.InitializationException.Message, true); return; }
-      web.CoreWebView2.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
-      if (Zm.Z != 1f) web.ZoomFactor = Zm.Z;
-      web.CoreWebView2.Settings.IsStatusBarEnabled = false;   // the link-preview bubble is its own popup and was left on screen when the hub hid
-      web.CoreWebView2.NewWindowRequested += (s2, e2) => { e2.Handled = true; web.CoreWebView2.Navigate(e2.Uri); };
-      web.CoreWebView2.SourceChanged += (s2, e2) => frame.Invalidate(new Rectangle(0, 0, frame.Width, 20));
-    };
+    MakeWeb(WebFolder(Path.Combine(App.Dir, "webview")));
     launcher = new Launcher { Dock = DockStyle.Fill, Visible = false }; files = new FilesPane { Dock = DockStyle.Fill, Visible = false };
     dockPane = new DockPane { Dock = DockStyle.Fill, Visible = false }; dockPane.Host = () => this; dockPane.OpenRequested += h => OpenDocked(h);
     Docker.Changed += () => { tabs.Invalidate(); header.Render(); };
@@ -1050,7 +1041,7 @@ public class Hub : Form {
   public void SetMode(string m) {
     tabs.Mode = m; tabs.Invalidate();
     if (Docker.Shown != IntPtr.Zero) Docker.Park(Docker.Shown);
-    web.Visible = m == "home"; launcher.Visible = m == "apps"; files.Visible = m == "files"; dockPane.Visible = m == "dock";
+    web.Visible = m == "home" && (webFail == null || webFail.IsDisposed); if (webFail != null && !webFail.IsDisposed) webFail.Visible = m == "home"; launcher.Visible = m == "apps"; files.Visible = m == "files"; dockPane.Visible = m == "dock";
     if (m == "apps") launcher.FocusSearch(); if (m == "files") files.Ensure();
     if (m == "dock") { var dr = dockPane.RectangleToScreen(dockPane.ClientRectangle); App.Diag("dockpane rect " + dr.X + "," + dr.Y + "," + dr.Width + "," + dr.Height); }
     frame.Invalidate();
@@ -1068,7 +1059,72 @@ public class Hub : Form {
     if ((u.Length >= 2 && char.IsLetter(u[0]) && u[1] == ':') || u.StartsWith("\\\\")) return u;
     return null;
   }
-  void Go(string url) { try { if (web.CoreWebView2 != null) web.CoreWebView2.Navigate(url); else web.Source = new Uri(url); } catch {} }
+  // ---- the HOME tab's web view. If it can't start (its data folder still held by an old OPS Bar's web view after an update or
+  //      a crash, or by one that ran as administrator; or the WebView2 runtime missing) it retries, then uses a fresh folder,
+  //      and as a last resort says so in the tab with a fix, instead of just failing (tester report 2026-11-28).
+  int webTries; string webWant;
+  void MakeWeb(string folder) {
+    web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Th.Bg };
+    web.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = folder };
+    var me = web;
+    web.CoreWebView2InitializationCompleted += (s, e) => {
+      if (me != web) return;
+      if (!e.IsSuccess) { WebFailed(e.InitializationException); return; }
+      if (webTries > 0) Feed.Add(DateTime.Now, "SYS", "web view started (attempt " + (webTries + 1) + ")");
+      web.CoreWebView2.Profile.PreferredColorScheme = CoreWebView2PreferredColorScheme.Dark;
+      if (Zm.Z != 1f) web.ZoomFactor = Zm.Z;
+      web.CoreWebView2.Settings.IsStatusBarEnabled = false;   // the link-preview bubble is its own popup and was left on screen when the hub hid
+      web.CoreWebView2.NewWindowRequested += (s2, e2) => { e2.Handled = true; web.CoreWebView2.Navigate(e2.Uri); };
+      web.CoreWebView2.SourceChanged += (s2, e2) => frame.Invalidate(new Rectangle(0, 0, frame.Width, 20));
+    };
+  }
+  void WebFailed(Exception ex) {
+    App.Diag("web view failed (attempt " + (webTries + 1) + "): " + ex);
+    bool noRuntime = ex is WebView2RuntimeNotFoundException;
+    if (!noRuntime && webTries < 2) {
+      webTries++;
+      Feed.Add(DateTime.Now, "SYS", "web view busy - retrying (" + webTries + "/2)");
+      var t = new System.Windows.Forms.Timer { Interval = 4000 };
+      t.Tick += (s, e) => { t.Stop(); t.Dispose(); ReplaceWeb(WebFolder(Path.Combine(App.Dir, webTries == 1 ? "webview" : "webview-" + DateTime.Now.ToString("yyyyMMddHHmmss")))); };   // 1st retry: same folder; 2nd: a fresh one
+      t.Start(); return;
+    }
+    Feed.Add(DateTime.Now, "ERR", noRuntime ? "web view: Microsoft Edge WebView2 Runtime is missing" : "web view failed: " + ex.Message, true);
+    var parent = web.Parent; if (parent == null) return;
+    var box = new Panel { Dock = DockStyle.Fill, BackColor = Th.Bg, Visible = web.Visible };
+    var msg = new Label { AutoSize = false, Dock = DockStyle.Top, Height = Zm.P(120), ForeColor = Th.Text, Padding = new Padding(Zm.P(18), Zm.P(18), Zm.P(18), 0), Font = Th.F(10f),
+      Text = noRuntime ? "The HOME tab needs Microsoft's WebView2 Runtime, which isn't installed on this PC.\nInstall it (free, from Microsoft), then restart OPS Bar."
+                       : "The HOME tab's web view couldn't start:\n" + ex.Message + "\nRestarting the PC usually clears this (an old OPS Bar may still be holding it). Everything else in OPS Bar works." };
+    var btn = new Button { Text = noRuntime ? "Get WebView2 Runtime…" : "Try again", FlatStyle = FlatStyle.Flat, BackColor = Th.Panel, ForeColor = Th.Amber, AutoSize = true, Location = new Point(Zm.P(18), Zm.P(130)) };
+    btn.FlatAppearance.BorderColor = Th.AmberDim;
+    btn.Click += (s, e) => { if (noRuntime) App.OpenUrl("https://go.microsoft.com/fwlink/p/?LinkId=2124703"); else { webTries = 0; parent.Controls.Remove(box); box.Dispose(); web.Visible = tabs.Mode == "home"; ReplaceWeb(WebFolder(Path.Combine(App.Dir, "webview-" + DateTime.Now.ToString("yyyyMMddHHmmss")))); } };
+    box.Controls.Add(btn); box.Controls.Add(msg);
+    web.Visible = false; parent.Controls.Add(box); box.BringToFront(); webFail = box;
+  }
+  Panel webFail;
+  // WebView2 shows its own error window ("couldn't create the data directory" / "can't read and write to its data directory")
+  // if its folder isn't usable, e.g. created by an OPS Bar that ran as administrator. Check it ourselves first and use a
+  // fallback folder instead, so that window never appears.
+  static string WebFolder(string want) {
+    foreach (var cand in new[] { want, want + "-2", Path.Combine(Path.GetTempPath(), "OPSBar-webview") }) {
+      try {
+        if (File.Exists(cand)) continue;   // a file where the folder should be
+        Directory.CreateDirectory(cand);
+        var probe = Path.Combine(cand, "write-test.tmp"); File.WriteAllText(probe, "ok"); File.Delete(probe);
+        if (cand != want) { App.Diag("web view folder " + want + " not usable - using " + cand); Feed.Add(DateTime.Now, "SYS", "web view: using a fallback data folder"); }
+        return cand;
+      } catch (Exception e) { App.Diag("web view folder " + cand + ": " + e.Message); }
+    }
+    return want;
+  }
+  void ReplaceWeb(string folder) {
+    var parent = web.Parent; bool vis = web.Visible; var url = webWant ?? (web.Source != null ? web.Source.ToString() : null);
+    int idx = parent != null ? parent.Controls.GetChildIndex(web) : 0;
+    if (parent != null) parent.Controls.Remove(web); try { web.Dispose(); } catch { }
+    MakeWeb(folder); web.Visible = vis;
+    if (parent != null) { parent.Controls.Add(web); parent.Controls.SetChildIndex(web, idx); }
+    if (url != null) try { web.Source = new Uri(url); } catch { }
+  }
+  void Go(string url) { webWant = url; try { if (web.CoreWebView2 != null) web.CoreWebView2.Navigate(url); else web.Source = new Uri(url); } catch {} }
   bool openState; public bool Active { get { return openState; } }
   public void Toggle() { if (openState) SlideOut(); else SlideIn(); }
   void Place() {
@@ -1100,7 +1156,7 @@ public class Hub : Form {
   void RenderLayers() { deckL.Tick(); deckR.Tick(); header.Render(); left.Render(); right.Render(); mixer.Dirty = false; mixL.Render(); }
   public void Preload() {   // at startup: create + show everything parked, warm Homarr, pre-draw the glass; keep it fresh while closed
     Measure(); dy = 0; Place();
-    if (!string.IsNullOrWhiteSpace(homarr)) { if (web.Source == null) { try { web.Source = new Uri(homarr); } catch (Exception e) { App.Diag("bad HomeUrl: " + e.Message); } } }
+    if (!string.IsNullOrWhiteSpace(homarr)) { if (web.Source == null) { try { webWant = homarr; web.Source = new Uri(homarr); } catch (Exception e) { App.Diag("bad HomeUrl: " + e.Message); } } }
     else SetMode("apps");   // no home page configured: the hub opens on the app launcher
     ScanLine.Start();
     foreach (var l in new[] { header, left, right, mixL }) l.Show(); Show(); notes.Show(); ParkAll(); RenderLayers();

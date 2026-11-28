@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.3 — extra-monitor gap fix, HOME tab web view fix
+- Fixed the gap above the bar on extra monitors: maximised windows stopped well above the bar because both Windows' own (hidden) taskbar and OPS reserved a strip there. The bar now sits inside the strip Windows already keeps free and only reserves its own when there isn't one, re-checking as Windows changes it.
+- Fixed Microsoft's "couldn't create the data directory" / WebView2 error window: if the web view's folder isn't usable (e.g. it was created by an OPS Bar that ran as administrator, or is still held by an old copy after an update), OPS Bar now checks it first and quietly uses a fallback folder. It also retries a web view that fails to start, and if the WebView2 Runtime is missing, the HOME tab says so with a button to get it (instead of an error).
+
 ## v0.5.2 — updates no longer fail with "Access to the path is denied"
 - Installing/updating while an old OPS Bar is still running (or slow to close) could fail with *Access to the path … is denied*. Setup and the in-app updater now move a busy file aside and put the new one in place (leftovers are cleaned up on the next start), clear read-only flags, wait longer for the old copy to close, and retry for a few seconds. If it still can't, the message names the file and says what to do.
 
