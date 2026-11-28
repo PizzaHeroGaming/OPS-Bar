@@ -154,7 +154,7 @@ namespace Ops {
           try {
             foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories)) {
               var rel = f.Substring(src.Length).TrimStart('\\'); if (rel.Equals("portable", StringComparison.OrdinalIgnoreCase)) continue; var dst = Path.Combine(target, rel);
-              Directory.CreateDirectory(Path.GetDirectoryName(dst)); File.Copy(f, dst, true);
+              Directory.CreateDirectory(Path.GetDirectoryName(dst)); Installer.SafeCopy(f, dst);
             }
             break;
           } catch (Exception e) { if (attempt >= 15) throw; L("copy attempt " + attempt + ": " + e.Message); Thread.Sleep(1000); }

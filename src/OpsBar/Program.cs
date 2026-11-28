@@ -31,6 +31,7 @@ namespace Ops {
         // Per-user data folder. Kept separate from the original PowerShell build (%LOCALAPPDATA%\OpsConsole).
         var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OPSBar");
         Directory.CreateDirectory(dir);
+        Installer.CleanOld(Application.StartupPath);   // files an update had to move aside while they were in use
         try { App.Run(dir, null); }
         catch (Exception ex) { App.Diag("FATAL: " + ex); Crash.Write(ex, true); }
         finally { mutex.ReleaseMutex(); }

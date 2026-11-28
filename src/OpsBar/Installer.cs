@@ -125,8 +125,8 @@ namespace Ops {
       if (!any) return;
       try { Directory.CreateDirectory(DataDir); File.WriteAllText(Path.Combine(DataDir, "quit.flag"), "setup"); } catch { }
       var t0 = DateTime.Now;
-      while ((DateTime.Now - t0).TotalSeconds < 8) { bool still = false; foreach (var p in Process.GetProcessesByName("OPSBar")) if (p.Id != me) still = true; if (!still) break; Thread.Sleep(250); }
-      foreach (var p in Process.GetProcessesByName("OPSBar")) if (p.Id != me) try { p.Kill(); p.WaitForExit(3000); } catch { }
+      while ((DateTime.Now - t0).TotalSeconds < 15) { bool still = false; foreach (var p in Process.GetProcessesByName("OPSBar")) if (p.Id != me) still = true; if (!still) break; Thread.Sleep(250); }
+      foreach (var p in Process.GetProcessesByName("OPSBar")) if (p.Id != me) try { p.Kill(); p.WaitForExit(5000); } catch (Exception e) { App_Diag("could not stop OPS Bar (pid " + p.Id + "): " + e.Message); }   // e.g. it runs as administrator
       try { File.Delete(Path.Combine(DataDir, "quit.flag")); } catch { }   // never leave it for the next copy to obey
     }
 
@@ -135,8 +135,31 @@ namespace Ops {
       foreach (var f in Directory.GetFiles(from, "*", SearchOption.AllDirectories)) {
         var name = Path.GetFileName(f); if (name == "portable" || name == "portable.txt" || f.EndsWith(".pdb")) continue;
         var dest = Path.Combine(to, f.Substring(from.TrimEnd('\\').Length + 1)); Directory.CreateDirectory(Path.GetDirectoryName(dest));
-        File.Copy(f, dest, true);
+        SafeCopy(f, dest);
       }
+    }
+    // Overwrite one file even if it's busy: a still-running OPS Bar (or a web view helper) keeps its exe/dlls open, and Windows
+    // answers "Access to the path is denied". A file that's in use can still be RENAMED, so it's moved aside (OPSBar.exe.old-<n>,
+    // deleted on the next start) and the new one is copied in. Read-only flags are cleared. Retries for ~10 s before giving up.
+    public static void SafeCopy(string src, string dst) {
+      Exception last = null;
+      for (int attempt = 0; attempt < 20; attempt++) {
+        try {
+          if (File.Exists(dst)) { var a = File.GetAttributes(dst); if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(dst, a & ~FileAttributes.ReadOnly); }
+          File.Copy(src, dst, true); return;
+        } catch (Exception e) {
+          if (!(e is UnauthorizedAccessException || e is IOException)) throw;
+          last = e;
+          try { if (File.Exists(dst)) { File.Move(dst, dst + ".old-" + DateTime.Now.Ticks); File.Copy(src, dst, true); App_Diag("replaced busy file " + dst); return; } } catch (Exception e2) { last = e2; }
+          Thread.Sleep(500);
+        }
+      }
+      App_Diag("could not replace " + dst + ": " + last.Message);
+      throw new IOException("Couldn't replace " + dst + " (" + last.Message + "). OPS Bar is probably still running: right-click the OPS button → Exit OPS Bar (or end OPSBar.exe in Task Manager → Details), then try again. If it keeps happening, restart the PC and run the update before anything else.", last);
+    }
+    // leftovers of SafeCopy (only deletable once nothing uses them, i.e. on the next start)
+    public static void CleanOld(string dir) {
+      try { foreach (var f in Directory.GetFiles(dir, "*.old-*", SearchOption.AllDirectories)) try { File.Delete(f); } catch { } } catch { }
     }
     static long DirSize(string d) { long n = 0; foreach (var f in Directory.GetFiles(d, "*", SearchOption.AllDirectories)) n += new FileInfo(f).Length; return n; }
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.5.2 — updates no longer fail with "Access to the path is denied"
+- Installing/updating while an old OPS Bar is still running (or slow to close) could fail with *Access to the path … is denied*. Setup and the in-app updater now move a busy file aside and put the new one in place (leftovers are cleaned up on the next start), clear read-only flags, wait longer for the old copy to close, and retry for a few seconds. If it still can't, the message names the file and says what to do.
+
 ## v0.5.1 — update from inside OPS Bar, click to minimise, extra-monitor fixes, clock fixes
 - **Install updates from inside OPS Bar**: when a new version is out, right-click the OPS button → *Install update* (or Settings → About & Updates → *Check now* / *Install update*). OPS Bar downloads the release from GitHub, checks it against the SHA-256 fingerprint in the release notes, swaps in the new files and restarts itself — no trip to the website. Nothing installs unless you click. (This works for updates *after* 0.5.1; getting to 0.5.1 is one last manual download.)
 - **Click to minimise is back** (on by default): clicking the app that's already in front minimises it, like the Windows taskbar. Settings → Keys & Taskbar to turn it off.
