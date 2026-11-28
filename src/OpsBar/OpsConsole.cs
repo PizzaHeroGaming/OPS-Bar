@@ -53,6 +53,7 @@ public class State {
 public static class App {
   public static string Dir, LocalPath;
   public static Settings S;
+  public static bool PanelOn(string kind) { return S.HiddenPanels == null || !S.HiddenPanels.Contains(kind); }   // Settings > Hub: single panels can be hidden
   public static bool Has(string key) { var d = St.Ops; return d != null && d.ContainsKey(key); }
   public static State St = new State();
   public static MiniBar Bar; public static Hub HubForm;
@@ -71,7 +72,7 @@ public static class App {
     // diagnostics: record why we ever stop (2026-11-22: the process once vanished silently after boot)
     AppDomain.CurrentDomain.UnhandledException += (s, e) => { Diag("UNHANDLED: " + e.ExceptionObject); Crash.Write(e.ExceptionObject, true); try { TaskbarCtl.Leave(); } catch { } };
     Application.ThreadException += (s, e) => { Diag("UI exception (continuing): " + e.Exception); Crash.Write(e.Exception, false); };
-    Bar = new MiniBar(); HubForm = new Hub(); HubForm.Preload(); Widgets.Start();
+    Bar = new MiniBar(); HubForm = new Hub(); HubForm.Preload(); Widgets.Start(); MultiBar.Start();
     Crash.ReportPrevious(); Updater.Start();
     var t = new System.Windows.Forms.Timer { Interval = 15000 }; t.Tick += (s, e) => Refresh(); t.Start(); Refresh();
     var lt = new System.Windows.Forms.Timer { Interval = 2000 }; lt.Tick += (s, e) => ReadLocal(); lt.Start(); ReadLocal();
@@ -290,7 +291,7 @@ public class MiniBar : Form {
     MouseDown += (s, e) => { downTask = IntPtr.Zero; if (e.Button != MouseButtons.Left) return; foreach (var tk in taskHits) if (tk.Key.Contains(e.Location)) { downTask = tk.Value; Tasks.Activate(tk.Value, false); Invalidate(); return; } };   // switch on press, not release: feels instant
     MouseUp += OnUp; MouseMove += OnMove; MouseLeave += (s, e) => { hover = IntPtr.Zero; Invalidate(); };
     App.Updated += Rebuild;
-    var t = new System.Windows.Forms.Timer { Interval = 500 }; t.Tick += (s, e) => { Tick(); var fl = Path.Combine(App.Dir, "open.flag"); if (File.Exists(fl)) { string m = ""; try { m = File.ReadAllText(fl).Trim(); File.Delete(fl); } catch {} if (m == "discord-setup") new DiscordSetupForm().Show(); else if (m.StartsWith("widget:")) Widgets.Toggle(m.Substring(7)); else if (m.StartsWith("pin:")) { foreach (var t2 in Tasks.List) if (Docker.ProcOf(t2.Hwnd) == m.Substring(4)) { Docker.Pin(t2.Hwnd, false); break; } } else if (m.StartsWith("opendock:")) { foreach (var it in Docker.Items) if (it.Proc == m.Substring(9)) { App.HubForm.SetMode("dock"); if (!App.HubForm.Active) App.HubForm.Toggle(); var hw = it.Hwnd; var tm = new System.Windows.Forms.Timer { Interval = 600 }; tm.Tick += (s3, e3) => { tm.Stop(); App.HubForm.OpenDockedPublic(hw); }; tm.Start(); break; } } else if (m.StartsWith("unpin:")) { foreach (var it in new List<DockItem>(Docker.Items)) if (it.Proc == m.Substring(6)) Docker.Unpin(it.Hwnd); } else if (m == "apps" || m == "files" || m == "home" || m == "dock") { App.HubForm.SetMode(m); if (!App.HubForm.Active) App.HubForm.Toggle(); } else App.HubForm.Toggle(); } var qf = Path.Combine(App.Dir, "quit.flag"); if (File.Exists(qf)) { try { File.Delete(qf); } catch {} App.Diag("quit requested (update)"); Application.Exit(); return; } var gf = Path.Combine(App.Dir, "greet.flag"); if (File.Exists(gf)) { try { File.Delete(gf); } catch {} new Greeter().Show(); } }; t.Start();
+    var t = new System.Windows.Forms.Timer { Interval = 500 }; t.Tick += (s, e) => { Tick(); var fl = Path.Combine(App.Dir, "open.flag"); if (File.Exists(fl)) { string m = ""; try { m = File.ReadAllText(fl).Trim(); File.Delete(fl); } catch {} if (m == "discord-setup") new DiscordSetupForm().Show(); else if (m.StartsWith("widget:")) Widgets.Toggle(m.Substring(7)); else if (m == "sidebar-test") MultiBar.Test(); else if (m.StartsWith("settings")) SettingsForm.ShowSingle(m.Length > 9 ? int.Parse(m.Substring(9)) : -1); else if (m.StartsWith("pin:")) { foreach (var t2 in Tasks.List) if (Docker.ProcOf(t2.Hwnd) == m.Substring(4)) { Docker.Pin(t2.Hwnd, false); break; } } else if (m.StartsWith("opendock:")) { foreach (var it in Docker.Items) if (it.Proc == m.Substring(9)) { App.HubForm.SetMode("dock"); if (!App.HubForm.Active) App.HubForm.Toggle(); var hw = it.Hwnd; var tm = new System.Windows.Forms.Timer { Interval = 600 }; tm.Tick += (s3, e3) => { tm.Stop(); App.HubForm.OpenDockedPublic(hw); }; tm.Start(); break; } } else if (m.StartsWith("unpin:")) { foreach (var it in new List<DockItem>(Docker.Items)) if (it.Proc == m.Substring(6)) Docker.Unpin(it.Hwnd); } else if (m == "apps" || m == "files" || m == "home" || m == "dock") { App.HubForm.SetMode(m); if (!App.HubForm.Active) App.HubForm.Toggle(); } else App.HubForm.Toggle(); } var qf = Path.Combine(App.Dir, "quit.flag"); if (File.Exists(qf)) { try { File.Delete(qf); } catch {} App.Diag("quit requested (update)"); Application.Exit(); return; } var gf = Path.Combine(App.Dir, "greet.flag"); if (File.Exists(gf)) { try { File.Delete(gf); } catch {} new Greeter().Show(); } }; t.Start();
     var tt = new System.Windows.Forms.Timer { Interval = 700 }; tt.Tick += (s, e) => { if (Visible && Tasks.Refresh(Handle)) Invalidate(); }; tt.Start();
     var dt = new System.Windows.Forms.Timer { Interval = 200 }; dt.Tick += (s, e) => { if (Docker.Shown != IntPtr.Zero) Docker.Tick(); }; dt.Start();
     var trayT = new System.Threading.Timer(_ => { var r = TrayProbe.Find(); if (r != Tray) { Tray = r; try { BeginInvoke((Action)Place); } catch {} } }, null, 500, 3000);
@@ -304,6 +305,7 @@ public class MiniBar : Form {
     MouseDown += (s, e) => { foreach (var th in trayHits) if (th.Key.Contains(e.Location)) { OpsTray.Down(th.Value, e.Button, RectangleToScreen(th.Key)); return; } };   // Overlay also repairs a crashed Full session
   }
   public static bool Full { get { return (App.S.TaskbarMode ?? "").ToLowerInvariant() == "full"; } }
+  public void ShowMenuAt(Point screen) { menu.Show(screen); }   // the other monitors' bars use the same menu
   Rectangle trayBtnR, clockR, qsR, moreR; string lastClock = "";
   List<KeyValuePair<Rectangle, ManagedShell.WindowsTray.NotifyIcon>> trayHits = new List<KeyValuePair<Rectangle, ManagedShell.WindowsTray.NotifyIcon>>();
   ManagedShell.WindowsTray.NotifyIcon trayHover; List<ManagedShell.WindowsTray.NotifyIcon> trayMore = new List<ManagedShell.WindowsTray.NotifyIcon>();
@@ -482,7 +484,7 @@ public class MiniBar : Form {
     }
     using (var p = new Pen(Th.Line)) g.DrawLine(p, sx - 14, 8, sx - 14, H - 8);
     // open apps
-    taskHits.Clear(); var list = Tasks.List; int tx = startR.Right + 12, avail = sx - 24 - tx; if (list.Count == 0) return;
+    taskHits.Clear(); var list = Tasks.List.FindAll(t => MultiBar.OnMain(t.Hwnd)); int tx = startR.Right + 12, avail = sx - 24 - tx; if (list.Count == 0) return;
     int bw = Math.Min(200, Math.Max(40, avail / list.Count - 4)); bool labels = bw >= 90; var fg = GetForegroundWindow();
     foreach (var t in list) {
       if (tx + bw > sx - 24) break;
@@ -1050,7 +1052,7 @@ public class Hub : Form {
     R = new Rectangle(wa.Left + (wa.Width - W) / 2, wa.Bottom - H - 8, W, H);
   }
   void PlaceNotes() {   // in the right deck's free space, under 07 LOCAL_NODE
-    if (!ShowR) { notes.Location = Parked; return; }   // notes live in the right deck
+    if (!ShowR || !App.PanelOn("notes")) { notes.Location = Parked; return; }   // notes live in the right deck (and can be switched off)
     int top = right.Top + Zm.P(deckR.ContentBottom + 18), bottom = right.Bottom - Zm.P(16);
     if (bottom - top < 90) { notes.Location = Parked; return; }
     notes.Bounds = new Rectangle(right.Left + Zm.P(12), top, right.Width - Zm.P(26), bottom - top);
@@ -1275,19 +1277,20 @@ public class Deck {
   public Dictionary<string, Rectangle> PaneRects = new Dictionary<string, Rectangle>();   // deck coords, for right-click "pop out"
   void PaintLeft(Graphics g) {
     int L = 14, W = Width - 26, y = 22; PaneRects.Clear();
-    int b = Panes.Sys(g, L, y, W); PaneRects["sys"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 20;
-    b = Panes.Log(g, L, y, W, Height - y - 16); PaneRects["log"] = new Rectangle(L, y - 8, W, b - y + 8);
+    int b;
+    if (App.PanelOn("sys")) { b = Panes.Sys(g, L, y, W); PaneRects["sys"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 20; }
+    if (App.PanelOn("log")) { b = Panes.Log(g, L, y, W, Height - y - 16); PaneRects["log"] = new Rectangle(L, y - 8, W, b - y + 8); }
   }
 
   // ---- right: 03 MINECRAFT, 04 ROUTINE, 05 DISCORD, 07 LOCAL_NODE
   void PaintRight(Graphics g) {
     var loc = App.St.Local; int L = 12, W = Width - 26, y = 22, b; PaneRects.Clear();
-    if (App.Has("mc")) { b = Panes.Mc(g, L, y, W); PaneRects["mc"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14; }
-    if (App.Has("routine")) { b = Panes.Routine(g, L, y, W); PaneRects["routine"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14; }
+    if (App.Has("mc") && App.PanelOn("mc")) { b = Panes.Mc(g, L, y, W); PaneRects["mc"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14; }
+    if (App.Has("routine") && App.PanelOn("routine")) { b = Panes.Routine(g, L, y, W); PaneRects["routine"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14; }
     int lh = 84;
     // 05 DISCORD voice (replaced CPU_TRACE 2026-11-26; CPU % is still in SYS_STATUS)
-    b = DiscordPane.Paint(g, L, y, W, Hits, Math.Max(110, Height - y - lh - 14 - 150)); PaneRects["discord"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14;
-    if (loc != null) { b = Panes.Local(g, L, y, W); PaneRects["local"] = new Rectangle(L, y - 8, W, b - y + 8); ContentBottom = b; }   // only with a companion helper
+    if (App.PanelOn("discord")) { b = DiscordPane.Paint(g, L, y, W, Hits, Math.Max(110, Height - y - lh - 14 - 150)); PaneRects["discord"] = new Rectangle(L, y - 8, W, b - y + 8); y = b + 14; }
+    if (loc != null && App.PanelOn("local")) { b = Panes.Local(g, L, y, W); PaneRects["local"] = new Rectangle(L, y - 8, W, b - y + 8); ContentBottom = b; }   // only with a companion helper
     else ContentBottom = y;
   }
   // which pane is under a point of the (tilted) layer

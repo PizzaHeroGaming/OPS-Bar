@@ -1,0 +1,171 @@
+// OPS bar on every monitor (v0.5.0, 2026-11-27, from user feedback). Settings > Keys & Taskbar > "Show the OPS bar on every
+// monitor". Each extra monitor gets its own bar: OPS button, the apps on that monitor (or all apps), and a clock.
+// Where Windows has a taskbar on that monitor (Overlay mode) the bar sits over it; otherwise (Full mode, or no Windows
+// taskbar there) it reserves the strip as an app bar, so maximised windows stop above it like they do for a taskbar.
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace Ops {
+  public static class MultiBar {
+    static readonly List<SideBar> bars = new List<SideBar>();
+    public static bool On { get { return App.S.BarAllMonitors && Screen.AllScreens.Length > 1; } }
+    // main bar: which apps to show (with "own monitor only", just the ones on the main screen)
+    public static bool OnMain(IntPtr h) { return !On || !App.S.BarOwnApps || ScreenOf(h).Primary; }
+
+    public static void Start() {
+      Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (s, e) => { try { App.Bar.BeginInvoke((Action)Rebuild); } catch { } };
+      Application.ApplicationExit += (s, e) => { foreach (var b in bars) b.Release(); };
+      Rebuild();
+      var t = new System.Windows.Forms.Timer { Interval = 600 };
+      t.Tick += (s, e) => {
+        if (bars.Count == 0) return;
+        if (!App.Bar.Visible) Tasks.Refresh(IntPtr.Zero);   // the main bar normally keeps the app list fresh; not while it's hidden
+        foreach (var b in bars) b.Tick();
+      };
+      t.Start();
+    }
+    // test hook (open.flag "sidebar-test"): a bar for the MAIN screen, lifted above the real one, so a one-monitor test PC can see it
+    public static void Test() { var b = new SideBar(Screen.PrimaryScreen.DeviceName) { TestLift = 70 }; bars.Add(b); b.Show(); b.Place(); App.Diag("sidebar test bar shown"); }
+    static void Rebuild() {
+      foreach (var b in bars) { b.Release(); b.Close(); b.Dispose(); } bars.Clear();
+      if (!App.S.BarAllMonitors) return;
+      foreach (var sc in Screen.AllScreens) if (!sc.Primary) { var b = new SideBar(sc.DeviceName); bars.Add(b); b.Show(); b.Place(); }
+      App.Diag("multi-monitor bars: " + bars.Count);
+    }
+
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowPlacement(IntPtr h, ref WINDOWPLACEMENT wp);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct WINDOWPLACEMENT { public int length, flags, showCmd; public Point min, max; public RECT normal; }
+    // the monitor a window belongs to (a minimised window: where it was before it was minimised)
+    public static Screen ScreenOf(IntPtr h) {
+      RECT r;
+      if (IsIconic(h)) { var wp = new WINDOWPLACEMENT { length = Marshal.SizeOf(typeof(WINDOWPLACEMENT)) }; GetWindowPlacement(h, ref wp); r = wp.normal; }
+      else GetWindowRect(h, out r);
+      return Screen.FromPoint(new Point((r.L + r.R) / 2, (r.T + r.B) / 2));
+    }
+  }
+
+  public class SideBar : Form {
+    [StructLayout(LayoutKind.Sequential)] struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public MultiBar.RECT rc; public IntPtr lParam; }
+    [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA d);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string s);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80 | 0x8; return cp; } }
+    protected override void WndProc(ref Message m) { if (App.IgnoreCloseApp(ref m)) return; base.WndProc(ref m); }
+
+    readonly string device; bool appbar; Rectangle reserved; public int TestLift;
+    Rectangle startR; readonly List<KeyValuePair<Rectangle, IntPtr>> hits = new List<KeyValuePair<Rectangle, IntPtr>>();
+    IntPtr hover, menuFor; readonly ContextMenuStrip taskMenu; readonly ToolTip tip = new ToolTip(); string tipText;
+    readonly Font font = Th.F(9f), fontB = Th.F(9.5f, true), fontT = Th.F(8.5f); string lastClock = "";
+
+    public SideBar(string deviceName) {
+      device = deviceName;
+      FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
+      BackColor = Th.Bg; DoubleBuffered = true; Opacity = 0.97;
+      taskMenu = new ContextMenuStrip { BackColor = Th.Panel, ForeColor = Th.Text, ShowImageMargin = false, Font = Th.F(9.5f) };
+      taskMenu.Items.Add("Switch to", null, (s, e) => Tasks.Activate(menuFor, false));
+      taskMenu.Items.Add("Pin into OPS", null, (s, e) => Docker.Pin(menuFor, true));
+      taskMenu.Items.Add("Minimise", null, (s, e) => Tasks.Minimise(menuFor));
+      taskMenu.Items.Add("Close window", null, (s, e) => Tasks.Close(menuFor));
+      MouseDown += (s, e) => { if (e.Button != MouseButtons.Left) return; foreach (var h in hits) if (h.Key.Contains(e.Location)) { Tasks.Activate(h.Value, false); Invalidate(); return; } };
+      MouseUp += (s, e) => {
+        if (startR.Contains(e.Location)) { if (e.Button == MouseButtons.Left) App.HubForm.OpenStart(); else if (e.Button == MouseButtons.Right) App.Bar.ShowMenuAt(Cursor.Position); return; }
+        foreach (var h in hits) if (h.Key.Contains(e.Location)) {
+          if (e.Button == MouseButtons.Right) { menuFor = h.Value; taskMenu.Show(this, e.Location); } else if (e.Button == MouseButtons.Middle) Tasks.Close(h.Value);
+          return;
+        }
+        if (e.Button == MouseButtons.Right) App.Bar.ShowMenuAt(Cursor.Position);
+      };
+      MouseMove += (s, e) => {
+        IntPtr h = IntPtr.Zero; foreach (var t in hits) if (t.Key.Contains(e.Location)) h = t.Value;
+        if (h != hover) { hover = h; Invalidate(); string tt = h != IntPtr.Zero ? Tasks.Title(h) : startR.Contains(e.Location) ? "OPS console (" + MiniBar.HotkeyText + ")" : null; if (tt != tipText) { tipText = tt; tip.SetToolTip(this, tt); } }
+      };
+      MouseLeave += (s, e) => { hover = IntPtr.Zero; Invalidate(); };
+    }
+    Screen Scr { get { foreach (var s in Screen.AllScreens) if (s.DeviceName == device) return s; return null; } }
+
+    public void Place() {
+      var sc = Scr; if (sc == null) return;
+      var b = sc.Bounds; int band = b.Bottom - sc.WorkingArea.Bottom;
+      if (TestLift > 0) { Bounds = new Rectangle(b.Left + 8, sc.WorkingArea.Bottom - TestLift, b.Width - 16, 40); Invalidate(); return; }
+      if (!appbar && band >= 30) {   // Windows has a taskbar here: sit over it, like the main bar does in Overlay mode
+        int h = Math.Max(30, band - 8); Bounds = new Rectangle(b.Left + 8, b.Bottom - band + (band - h) / 2, b.Width - 16, h);
+      } else Bounds = Reserve(b, 44);
+      Invalidate();
+    }
+    // reserve the bottom strip of this monitor (app bar), so maximised windows end above the bar
+    Rectangle Reserve(Rectangle b, int height) {
+      var want = new Rectangle(b.Left, b.Bottom - height, b.Width, height);
+      if (appbar && reserved == want) return want;
+      var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = Handle, uEdge = 3 };
+      if (!appbar) { d.uCallbackMessage = RegisterWindowMessage("OPSBarSideAppBarMsg"); SHAppBarMessage(0, ref d); appbar = true; }
+      d.rc = new MultiBar.RECT { L = b.Left, R = b.Right, T = b.Bottom - height, B = b.Bottom };
+      SHAppBarMessage(2, ref d); d.rc.T = d.rc.B - height; SHAppBarMessage(3, ref d);
+      reserved = want; return want;
+    }
+    public void Release() {
+      if (!appbar) return;
+      try { var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = Handle }; SHAppBarMessage(1, ref d); } catch { }
+      appbar = false;
+    }
+
+    public void Tick() {
+      var sc = Scr; if (sc == null) return;
+      bool fs = FullScreenHere(sc);
+      if (fs && Visible) Hide(); else if (!fs && !Visible) { Show(); Place(); }
+      if (Visible) { SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10); var ck = DateTime.Now.ToString("HH:mm"); if (ck != lastClock) lastClock = ck; Invalidate(); }
+    }
+    bool FullScreenHere(Screen sc) {
+      var h = GetForegroundWindow(); if (h == IntPtr.Zero || h == Handle) return false;
+      var sb = new System.Text.StringBuilder(64); GetClassName(h, sb, 64); var c = sb.ToString();
+      if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") return false;
+      MultiBar.RECT r; if (!GetWindowRectX(h, out r)) return false; var b = sc.Bounds;
+      return r.L <= b.Left && r.T <= b.Top && r.R >= b.Right && r.B >= b.Bottom;
+    }
+    [DllImport("user32.dll", EntryPoint = "GetWindowRect")] static extern bool GetWindowRectX(IntPtr h, out MultiBar.RECT r);
+
+    protected override void OnPaint(PaintEventArgs e) {
+      var g = e.Graphics; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit; g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+      int W = Width, H = Height; var sc = Scr; hits.Clear();
+      using (var p = new Pen(Th.Line)) { g.DrawLine(p, 0, 0, W, 0); g.DrawLine(p, 0, H - 1, W, H - 1); g.DrawLine(p, 0, 0, 0, H - 1); g.DrawLine(p, W - 1, 0, W - 1, H - 1); }
+      using (var p = new Pen(Th.AmberDim, 1.5f)) { int c = 6; g.DrawLines(p, new[] { new Point(0, c), new Point(0, 0), new Point(c, 0) }); g.DrawLines(p, new[] { new Point(0, H - 1 - c), new Point(0, H - 1), new Point(c, H - 1) });
+        g.DrawLines(p, new[] { new Point(W - 1 - c, 0), new Point(W - 1, 0), new Point(W - 1, c) }); g.DrawLines(p, new[] { new Point(W - 1 - c, H - 1), new Point(W - 1, H - 1), new Point(W - 1, H - 1 - c) }); }
+      using (var p = new Pen(Color.FromArgb(14, 255, 255, 255))) for (int y = 2; y < H - 1; y += 3) g.DrawLine(p, 1, y, W - 1, y);
+      // OPS button
+      startR = new Rectangle(6, 5, 86, H - 10); bool sh = startR.Contains(PointToClient(Cursor.Position)) || App.HubForm.Active;
+      using (var b = new SolidBrush(sh ? Color.FromArgb(40, 255, 255, 255) : Color.FromArgb(18, 255, 255, 255))) g.FillRectangle(b, startR);
+      using (var p = new Pen(Th.Line)) g.DrawRectangle(p, startR);
+      using (var b = new SolidBrush(Th.Amber)) g.FillRectangle(b, startR.Left + 10, H / 2 - 4, 8, 8);
+      Term.Text(g, "OPS", fontB, Th.Amber, startR.Left + 26, H / 2 - 9);
+      // clock (right)
+      var now = DateTime.Now; string tm = now.ToString("HH:mm"), dt = now.ToString("ddd dd MMM").ToUpper();
+      int cw = (int)Math.Max(g.MeasureString(tm, fontB).Width, g.MeasureString(dt, fontT).Width) + 16, cx = W - cw - 8;
+      Term.Text(g, tm, fontB, Th.Amber, cx + 8, H / 2 - 16); Term.Text(g, dt, fontT, Th.Muted, cx + 8, H / 2 + 1);
+      using (var p = new Pen(Th.Line)) g.DrawLine(p, cx - 8, 8, cx - 8, H - 8);
+      // apps: the ones on this monitor (or all of them)
+      var list = new List<TaskItem>(); foreach (var t in Tasks.List) if (!App.S.BarOwnApps || (sc != null && MultiBar.ScreenOf(t.Hwnd).DeviceName == sc.DeviceName)) list.Add(t);
+      int tx = startR.Right + 12, end = cx - 20, avail = end - tx; if (list.Count == 0) return;
+      int bw = Math.Min(200, Math.Max(40, avail / list.Count - 4)); bool labels = bw >= 90; var fg = GetForegroundWindow();
+      foreach (var t in list) {
+        if (tx + bw > end) break;
+        var r = new Rectangle(tx, 4, bw, H - 8); bool act = t.Hwnd == fg, hov = t.Hwnd == hover, fl = t.Flashing && !act;
+        if (act || hov || fl) using (var b = new SolidBrush(fl ? Color.FromArgb(((int)(DateTime.Now.TimeOfDay.TotalMilliseconds / 500) % 2 == 0) ? 90 : 40, 255, 255, 255) : Color.FromArgb(act ? 34 : 22, 255, 255, 255))) g.FillRectangle(b, r);
+        if (act) using (var b = new SolidBrush(Th.Amber)) g.FillRectangle(b, r.Left + 4, r.Bottom - 2, r.Width - 8, 2);
+        else using (var b = new SolidBrush(Th.Line)) g.FillRectangle(b, r.Left + 10, r.Bottom - 2, r.Width - 20, 1);
+        if (t.Icon != null) g.DrawImage(t.Icon, new Rectangle(r.Left + 8, H / 2 - 10, 20, 20));
+        else { using (var b = new SolidBrush(Th.Line)) g.FillRectangle(b, r.Left + 8, H / 2 - 10, 20, 20); Term.Text(g, (t.Title.Length > 0 ? t.Title.Substring(0, 1) : "?").ToUpper(), fontT, Th.Text, r.Left + 13, H / 2 - 8); }
+        if (labels) Term.Text(g, Term.Cut(t.Title, Math.Max(4, (bw - 40) / 7)), fontT, act ? Th.Amber : Th.Text, r.Left + 34, H / 2 - 8);
+        hits.Add(new KeyValuePair<Rectangle, IntPtr>(r, t.Hwnd)); tx += bw + 4;
+      }
+    }
+  }
+}

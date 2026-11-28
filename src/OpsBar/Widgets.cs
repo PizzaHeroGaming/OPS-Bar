@@ -176,7 +176,7 @@ namespace Ops {
       slow.Start();
       fast = new System.Windows.Forms.Timer { Interval = 50 };   // mixer meters
       fast.Tick += (s, e) => {
-        bool hub = App.HubForm != null && App.HubForm.Active;
+        bool hub = (App.HubForm != null && App.HubForm.Active) || SettingsForm.IsShowing;
         foreach (var w in open.ToArray()) { w.HubOpen(hub); if (w.Kind == "mixer" && w.Visible) w.Refresh2(); }
       };
       fast.Start();

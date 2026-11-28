@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5.0 — clearer Settings, a bar on every monitor, hide single panels
+- **OPS bar on every monitor** (Settings → Keys & Taskbar → Monitors): each extra monitor gets its own bar with the OPS button, its apps and a clock. By default each bar shows only the apps on its own monitor (untick to see every app everywhere). Where Windows has no taskbar on that monitor, the bar reserves its strip so maximised windows stop above it.
+- **Hide single hub panels** (Settings → Hub): tick/untick System status, Activity log, Discord voice, Notes, Minecraft, Routine, Local node and the mixer one by one. A side with nothing left disappears and the middle gets wider.
+- **Settings split into tabs**: General, Keys & Taskbar, Hub, Links & Pins, Widgets, Audio, Connections, About & Updates — each tab starts with one line saying what it's for, and every option has a plain-language hint.
+- New **Widgets** tab: turn each pop-out widget on/off, plus *Turn click-through off on all* / *Unlock all* (these two work immediately).
+- Mistakes are shown on the right tab (e.g. an invalid hotkey or web address); "&" in labels displays correctly; widgets step aside while Settings is open.
+
 ## v0.4.0 — pop-out widgets
 - **Widgets:** detach any hub panel (system status, activity log, Minecraft, routine, Discord voice, local node, audio mixer) into its own small always-on-top window that stays live without opening the hub. Right-click a panel in the hub → *Pop out*, or OPS button right-click → *Widgets*.
 - Per widget (right-click it): opacity, width, click-through, lock position, hide over full-screen apps, close. Drag the grip strip (the mixer: its title row) to move. Positions are remembered across restarts; a widget whose monitor is gone comes back to the main screen.

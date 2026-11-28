@@ -18,6 +18,8 @@ namespace Ops {
     // ---- keys
     public string Hotkey { get; set; } = "Ctrl+Alt+O";   // opens/closes the hub
     public bool WinKeyOpens { get; set; } = false;       // a lone Win key press opens OPS instead of the Start menu
+    public bool BarAllMonitors { get; set; } = false;    // an OPS bar on every monitor (not just the main one)
+    public bool BarOwnApps { get; set; } = true;         // ...and each bar shows only the apps on its own monitor
 
     // ---- hub
     public string HomeUrl { get; set; } = "";            // web page shown in the HOME tab (empty = no HOME tab)
@@ -25,6 +27,7 @@ namespace Ops {
     public bool ShowLeftDeck { get; set; } = true;       // hub side panels: left = system status + activity log
     public bool ShowRightDeck { get; set; } = true;      // right = Minecraft/routine (if fed), Discord voice, notes
     public bool ShowMixer { get; set; } = true;          // audio mixer under the viewport (off = the viewport takes the height)
+    public List<string> HiddenPanels { get; set; } = new List<string>();   // single side-panel boxes switched off: sys log mc routine discord local notes
 
     // ---- optional status feed (a JSON endpoint in the OPS feed format, e.g. a home server)
     public string FeedUrl { get; set; } = "";            // empty = show this PC's own stats
@@ -53,6 +56,7 @@ namespace Ops {
       catch (Exception e) { App.Diag("settings.json unreadable, using defaults: " + e.Message); }
       if (s == null) s = new Settings();
       if (s.Links == null) s.Links = new List<QuickLink>();
+      if (s.HiddenPanels == null) s.HiddenPanels = new List<string>();
       s.Path_ = path;
       if (!File.Exists(path)) s.Save();   // first run: write the defaults so the user can see/edit them
       return s;
