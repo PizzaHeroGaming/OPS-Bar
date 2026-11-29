@@ -61,7 +61,7 @@ namespace Ops {
 
     public static void Leave() {
       try {
-        if (barRegistered) { var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = bar }; SHAppBarMessage(ABM_REMOVE, ref d); barRegistered = false; reserved = Rectangle.Empty; }
+        if (barRegistered) { var none = Rectangle.Empty; ExplorerAppBar.Send(ABM_REMOVE, bar, 0, ABE_BOTTOM, ref none); barRegistered = false; reserved = Rectangle.Empty; }
         RestoreWindows();
         Active = false; Peeking = false;
       } catch (Exception e) { App.Diag("leave full mode: " + e.Message); }
@@ -81,11 +81,10 @@ namespace Ops {
       var b = Screen.PrimaryScreen.Bounds;
       var want = new Rectangle(b.Left, b.Bottom - height, b.Width, height);
       if (barRegistered && reserved == want) return reserved;   // only talk to Windows when the screen actually changed
-      var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = bar, uEdge = ABE_BOTTOM };
-      if (!barRegistered) { d.uCallbackMessage = RegisterWindowMessage("OPSBarAppBarMsg"); SHAppBarMessage(ABM_NEW, ref d); barRegistered = true; }
-      d.rc = new RECT { L = b.Left, R = b.Right, T = b.Bottom - height, B = b.Bottom };
-      SHAppBarMessage(ABM_QUERYPOS, ref d); d.rc.T = d.rc.B - height;
-      SHAppBarMessage(ABM_SETPOS, ref d);
+      uint cb = RegisterWindowMessage("OPSBarAppBarMsg"); var none = Rectangle.Empty;   // straight to Explorer, see ExplorerAppBar
+      if (!barRegistered) { ExplorerAppBar.Send(ABM_NEW, bar, cb, ABE_BOTTOM, ref none); barRegistered = true; }
+      var q = want; ExplorerAppBar.Send(ABM_QUERYPOS, bar, cb, ABE_BOTTOM, ref q);
+      var sp = new Rectangle(q.Left, q.Bottom - height, q.Width, height); ExplorerAppBar.Send(ABM_SETPOS, bar, cb, ABE_BOTTOM, ref sp);
       reserved = want; return want;
     }
 
@@ -102,6 +101,7 @@ namespace Ops {
       keybd_event(0x5B, 0, 0, tag); keybd_event(0x42, 0, 0, tag); keybd_event(0x42, 0, 2, tag); keybd_event(0x5B, 0, 2, tag);
     }
     [DllImport("user32.dll")] static extern void keybd_event(byte v, byte s, uint f, UIntPtr e);
+
     // Win+<key> tagged so OPS's own Win-key hook lets it through: A = Quick Settings (Wi-Fi, volume, battery), N = notifications + calendar
     public static void WinKey(byte vk) { var tag = new UIntPtr(0x0F5C); keybd_event(0x5B, 0, 0, tag); keybd_event(vk, 0, 0, tag); keybd_event(vk, 0, 2, tag); keybd_event(0x5B, 0, 2, tag); }
 
@@ -125,6 +125,63 @@ namespace Ops {
     static bool IsShellPopup(IntPtr h) {   // tray overflow, quick settings, calendar, notification flyouts
       var sb = new System.Text.StringBuilder(64); GetClassName(h, sb, 64); var c = sb.ToString();
       return c == "TopLevelWindowForOverflowXamlIsland" || c == "Windows.UI.Core.CoreWindow" || c == "NotifyIconOverflowWindow" || c == "Xaml_WindowedPopupClass" || c.StartsWith("ControlCenter");
+    }
+  }
+}
+
+namespace Ops {
+  // App-bar requests sent straight to EXPLORER's taskbar (2026-11-28). SHAppBarMessage delivers them to whichever window of class
+  // Shell_TrayWnd it finds first - in Full mode that's OPS's own tray (ManagedShell), and the position never reaches Explorer. So the extra-monitor
+  // bars' strips were never reserved (maximised windows went under them). This builds the same WM_COPYDATA message shell32
+  // builds (APPBARMSGDATAV3, layout as in ManagedShell.Interop) and sends it to Explorer's Shell_TrayWnd; position replies come
+  // back through shared memory like shell32 does it. Falls back to SHAppBarMessage when Explorer's taskbar isn't found.
+  public static class ExplorerAppBar {
+    [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct ABD3264 { public int cbSize; public uint hWnd; public uint uCallbackMessage; public uint uEdge; public RC rc; public long lParam; }   // 40 bytes
+    [StructLayout(LayoutKind.Sequential)] struct MSG3 { public ABD3264 abd; public int dwMessage; public int pad1; public long hSharedMemory; public int dwSourceProcessId; public int pad3; }   // 64 bytes
+    [StructLayout(LayoutKind.Sequential)] struct COPYDATA { public IntPtr dwData; public int cbData; public IntPtr lpData; }
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, ref COPYDATA l, uint flags, uint timeout, out IntPtr result);
+    [DllImport("shlwapi.dll", EntryPoint = "#7")] static extern IntPtr SHAllocShared(IntPtr pv, uint cb, uint pid);
+    [DllImport("shlwapi.dll", EntryPoint = "#8")] static extern IntPtr SHLockShared(IntPtr h, uint pid);
+    [DllImport("shlwapi.dll", EntryPoint = "#9")] static extern bool SHUnlockShared(IntPtr p);
+    [DllImport("shlwapi.dll", EntryPoint = "#10")] static extern bool SHFreeShared(IntPtr h, uint pid);
+    [StructLayout(LayoutKind.Sequential)] struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RC rc; public IntPtr lParam; }
+    [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA d);
+    [DllImport("user32.dll", EntryPoint = "GetWindowThreadProcessId")] static extern uint GetWindowThreadProcessIdX(IntPtr h, out int pid);
+
+    // msg: 0 NEW, 1 REMOVE, 2 QUERYPOS, 3 SETPOS. rc is updated with Explorer's answer for QUERYPOS / SETPOS.
+    public static IntPtr Send(uint msg, IntPtr hwnd, uint callback, uint edge, ref Rectangle rc) {
+      var tray = TaskbarCtl.ExplorerTray();
+      if (tray == IntPtr.Zero) {   // no Explorer taskbar: the normal route
+        var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = hwnd, uCallbackMessage = callback, uEdge = edge, rc = new RC { L = rc.Left, T = rc.Top, R = rc.Right, B = rc.Bottom } };
+        var r0 = SHAppBarMessage(msg, ref d); rc = Rectangle.FromLTRB(d.rc.L, d.rc.T, d.rc.R, d.rc.B); return r0;
+      }
+      // the shared block must be made FOR EXPLORER: a handle made for our own process means nothing over there, and Explorer then
+      // silently drops the position (that is what SHAppBarMessage does when it finds OPS's own tray first)
+      int tpid; GetWindowThreadProcessIdX(tray, out tpid); uint target = (uint)tpid, me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+      var abd = new ABD3264 { cbSize = Marshal.SizeOf(typeof(ABD3264)), hWnd = (uint)hwnd.ToInt64(), uCallbackMessage = callback, uEdge = edge, rc = new RC { L = rc.Left, T = rc.Top, R = rc.Right, B = rc.Bottom } };
+      bool wantsRect = msg == 2 || msg == 3;
+      IntPtr shared = IntPtr.Zero, abdPtr = IntPtr.Zero, msgPtr = IntPtr.Zero;
+      try {
+        if (wantsRect) {
+          abdPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(ABD3264))); Marshal.StructureToPtr(abd, abdPtr, false);
+          shared = SHAllocShared(abdPtr, (uint)Marshal.SizeOf(typeof(ABD3264)), target);
+        }
+        var m = new MSG3 { abd = abd, dwMessage = (int)msg, hSharedMemory = shared.ToInt64(), dwSourceProcessId = (int)me };
+        msgPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(MSG3))); Marshal.StructureToPtr(m, msgPtr, false);
+        var cds = new COPYDATA { dwData = IntPtr.Zero, cbData = Marshal.SizeOf(typeof(MSG3)), lpData = msgPtr };
+        IntPtr result; var sent = SendMessageTimeout(tray, 0x004A, hwnd, ref cds, 0x2, 3000, out result);   // WM_COPYDATA, SMTO_ABORTIFHUNG
+        if (sent == IntPtr.Zero) App.Diag("app bar message " + msg + ": Explorer did not answer");
+        if (wantsRect && shared != IntPtr.Zero) {
+          var p = SHLockShared(shared, target);
+          if (p != IntPtr.Zero) { var back = (ABD3264)Marshal.PtrToStructure(p, typeof(ABD3264)); rc = Rectangle.FromLTRB(back.rc.L, back.rc.T, back.rc.R, back.rc.B); SHUnlockShared(p); }
+        }
+        return result;
+      } finally {
+        if (shared != IntPtr.Zero) SHFreeShared(shared, target);
+        if (abdPtr != IntPtr.Zero) Marshal.FreeHGlobal(abdPtr);
+        if (msgPtr != IntPtr.Zero) Marshal.FreeHGlobal(msgPtr);
+      }
     }
   }
 }

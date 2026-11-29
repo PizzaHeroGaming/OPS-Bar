@@ -178,7 +178,14 @@ namespace Ops {
 
       // ---- 08 ABOUT
       var p8 = Page("ABOUT & UPDATES", "Version, updates, your files, and uninstalling.");
-      p8.Controls.Add(new Label { Text = "OPS Bar " + Application.ProductVersion.Split('+')[0], Font = Th.F(11f, true), ForeColor = Th.Text, AutoSize = true, Margin = new Padding(0, 0, 0, 8) });
+      p8.Controls.Add(new Label { Text = "OPS Bar " + Application.ProductVersion.Split('+')[0], Font = Th.F(11f, true), ForeColor = Th.Text, AutoSize = true, Margin = new Padding(0, 0, 0, 2) });
+      p8.Controls.Add(Hint("Made by Pizza Hero Gaming."));
+      var webRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 6) };
+      webRow.Controls.Add(Btn("pizzaherogaming.com", () => App.OpenUrl("https://pizzaherogaming.com"))); webRow.Controls.Add(Btn("OPS Bar on GitHub", () => App.OpenUrl("https://github.com/PizzaHeroGaming/OPS-Bar")));
+      p8.Controls.Add(webRow);
+      p8.Controls.Add(Sub("THANK YOU"));
+      p8.Controls.Add(new Label { Text = "Thank you to TactSupport for testing OPS Bar and all the feedback that shaped it.", ForeColor = Th.Text, AutoSize = true, MaximumSize = new Size(PageW, 0), Margin = new Padding(0, 0, 0, 6) });
+      p8.Controls.Add(Sub("UPDATES"));
       updCheck = Check("Tell me when a new version is out (checks twice a day)", s.UpdateCheck); p8.Controls.Add(updCheck);
       p8.Controls.Add(Hint("When there's a new version, right-click the OPS button → Install update, or use the button below. OPS Bar downloads it from GitHub, checks its fingerprint and restarts itself — nothing installs unless you click."));
       var updRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 0) };

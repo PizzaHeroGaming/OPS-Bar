@@ -73,7 +73,7 @@ namespace Ops {
     protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x08000000 | 0x80 | 0x8; return cp; } }
     protected override void WndProc(ref Message m) { if (App.IgnoreCloseApp(ref m)) return; base.WndProc(ref m); }
 
-    Rectangle clockR; readonly string device; bool appbar; Rectangle reserved; public int TestLift; public string TestAlign = "left";
+    string lastState; Rectangle clockR; readonly string device; bool appbar; Rectangle reserved; public int TestLift; public string TestAlign = "left";
     Rectangle startR; readonly List<KeyValuePair<Rectangle, IntPtr>> hits = new List<KeyValuePair<Rectangle, IntPtr>>();
     IntPtr hover, menuFor; readonly ContextMenuStrip taskMenu; readonly ToolTip tip = new ToolTip(); string tipText;
     readonly Font font = Th.F(9f), fontB = Th.F(9.5f, true), fontT = Th.F(8.5f); string lastClock = "";
@@ -113,28 +113,54 @@ namespace Ops {
       // it's hidden in Full mode (tester screenshot 2026-11-28: maximised windows stopped ~60 px above the bar because we
       // reserved a second strip on top of Windows' one). So: Windows holds a strip -> sit inside it, reserve nothing;
       // it holds none -> reserve our own. Re-checked every tick, so it follows Windows hiding/showing its taskbar.
-      int other = appbar ? band - reserved.Height : band;
+      // our own share of the band is everything from the top of our strip down to the screen edge (Windows may have
+      // placed our strip ABOVE an invisible taskbar edge, see Reserve) - never count that as Windows' own
+      int other = appbar ? band - (b.Bottom - reserved.Top) : band;
+      string how;
       if (other >= 30) {
         if (appbar) Release();
-        int h = Math.Max(30, Math.Min(other, 48) - 8); Bounds = new Rectangle(b.Left + 8, b.Bottom - other + (other - h) / 2, b.Width - 16, h);
-      } else Bounds = Reserve(b, 44);
+        int h = Math.Max(30, Math.Min(other, 48) - 8); Bounds = new Rectangle(b.Left + 8, b.Bottom - other + (other - h) / 2, b.Width - 16, h); how = "in Windows' strip";
+      } else { var r = Reserve(b, 44, wa); Bounds = new Rectangle(b.Left, r.Top, b.Width, b.Bottom - r.Top); how = "own strip"; }   // from our strip down to the edge: no gap, no overlap
+      var state = how + " band " + band + " other " + other + " bar " + Bounds;
+      if (state != lastState) { lastState = state; App.Diag("monitor bar " + device + ": " + state + " work " + wa); }
       Invalidate();
     }
     // reserve the bottom strip of this monitor (app bar), so maximised windows end above the bar
-    Rectangle Reserve(Rectangle b, int height) {
+    DateTime lastSet = DateTime.MinValue;
+    Rectangle Reserve(Rectangle b, int height, Rectangle wa) {
       var want = new Rectangle(b.Left, b.Bottom - height, b.Width, height);
-      if (appbar && reserved.Height > 0 && reserved.Bottom <= want.Bottom && reserved.Left == want.Left && reserved.Width == want.Width) return reserved;
-      var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = Handle, uEdge = 3 };
-      if (!appbar) { d.uCallbackMessage = RegisterWindowMessage("OPSBarSideAppBarMsg"); SHAppBarMessage(0, ref d); appbar = true; }
-      d.rc = new MultiBar.RECT { L = b.Left, R = b.Right, T = b.Bottom - height, B = b.Bottom };
-      SHAppBarMessage(2, ref d); d.rc.T = d.rc.B - height; SHAppBarMessage(3, ref d);
-      reserved = new Rectangle(d.rc.L, d.rc.T, d.rc.R - d.rc.L, d.rc.B - d.rc.T);   // where Windows actually gave us the strip
+      // already registered AND Windows really keeps windows above it -> nothing to do. Explorer recalculates the work area
+      // when its own taskbars change (e.g. Full mode hiding them right after we start) and can drop our strip: then set it again.
+      bool honoured = wa.Bottom <= reserved.Top;
+      if (appbar && honoured) ignored = 0;
+      if (appbar && reserved.Height > 0 && reserved.Left == want.Left && reserved.Width == want.Width && (honoured || (DateTime.Now - lastSet).TotalSeconds < 10 || ignored >= 3)) return reserved;   // give Windows time; re-register at most 3 times
+      if (appbar && !honoured) {
+        // Windows accepted the strip but maximised windows still go under it: register again (a few times at most)
+        ignored++;
+        App.Diag("monitor bar " + device + ": strip not honoured (work " + wa + "), registering again (" + ignored + ")");
+        Release();
+      }
+      lastSet = DateTime.Now;
+      uint cb = RegisterWindowMessage("OPSBarSideAppBarMsg"); var none = Rectangle.Empty;
+      if (!appbar) { var ok = ExplorerAppBar.Send(0, Handle, cb, 3, ref none); appbar = true; App.Diag("monitor bar " + device + ": ABM_NEW " + ok); }   // straight to Explorer (see ExplorerAppBar)
+      var q = new Rectangle(b.Left, b.Bottom - height, b.Width, height);
+      ExplorerAppBar.Send(2, Handle, cb, 3, ref q);
+      var d = new { rc = new MultiBar.RECT { L = q.Left, T = q.Top, R = q.Right, B = q.Bottom } };
+      // On some PCs Windows' hidden taskbar on this monitor still owns the bottom edge, so the strip we're given starts above
+      // it (tester, 2026-11-28: ~50 px up, which left a gap). Then reserve only the part still needed for a 44 px bar; the bar
+      // window stretches from the strip down to the screen edge (Place), covering that unused edge as well.
+      int phantom = Math.Max(0, b.Bottom - d.rc.B);
+      int h = phantom > 0 ? Math.Max(1, height - phantom) : height;
+      var sp = Rectangle.FromLTRB(d.rc.L, d.rc.B - h, d.rc.R, d.rc.B); ExplorerAppBar.Send(3, Handle, cb, 3, ref sp);
+      App.Diag("monitor bar " + device + ": QUERYPOS " + q + " -> SETPOS " + sp);
+      reserved = sp;   // where Windows actually gave us the strip
       if (reserved.Height <= 0) reserved = want;
       return reserved;
     }
+    int ignored;
     public void Release() {
       if (!appbar) return;
-      try { var d = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = Handle }; SHAppBarMessage(1, ref d); } catch { }
+      try { var none = Rectangle.Empty; ExplorerAppBar.Send(1, Handle, 0, 3, ref none); } catch { }
       appbar = false; reserved = Rectangle.Empty;
     }
     // the monitor's current work area straight from Windows (Screen.WorkingArea can lag behind app-bar changes)
@@ -151,12 +177,14 @@ namespace Ops {
     public void Tick() {
       var sc = Scr; if (sc == null) return;
       bool fs = FullScreenHere(sc);
+      Place();   // always, hidden or not: monitors/taskbars change under us and the strip must stay reserved (a hidden bar used to stop checking)
       if (fs && Visible) Hide(); else if (!fs && !Visible) { Show(); Place(); }
-      else if (Visible) Place();   // monitors/taskbars change under us (e.g. Full mode hides Windows' taskbars after we start): keep the strip reserved
       if (Visible) { SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10); var ck = App.ClockText(DateTime.Now); if (ck != lastClock) lastClock = ck; Invalidate(); }
     }
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     bool FullScreenHere(Screen sc) {
       var h = GetForegroundWindow(); if (h == IntPtr.Zero || h == Handle) return false;
+      if (IsZoomed(h)) return false;   // a maximised window is not a full-screen app (it should stop above the bar, not hide it)
       var sb = new System.Text.StringBuilder(64); GetClassName(h, sb, 64); var c = sb.ToString();
       if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") return false;
       MultiBar.RECT r; if (!GetWindowRectX(h, out r)) return false; var b = sc.Bounds;

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.5.4 — extra-monitor bars really reserve their space
+- **Full mode: maximised windows on extra monitors now stop at the bar** instead of going underneath it (or the bar disappearing behind the active window). OPS Bar's requests to reserve that strip were answered by its own system tray instead of reaching Windows, so Windows never knew about it. They now go straight to Windows; the main bar uses the same route when the screen layout changes.
+- Settings → About & Updates: links to pizzaherogaming.com and the GitHub page, and a thank-you to **TactSupport** for testing.
+
 ## v0.5.3 — extra-monitor gap fix, HOME tab web view fix
 - Fixed the gap above the bar on extra monitors: maximised windows stopped well above the bar because both Windows' own (hidden) taskbar and OPS reserved a strip there. The bar now sits inside the strip Windows already keeps free and only reserves its own when there isn't one, re-checking as Windows changes it.
 - Fixed Microsoft's "couldn't create the data directory" / WebView2 error window: if the web view's folder isn't usable (e.g. it was created by an OPS Bar that ran as administrator, or is still held by an old copy after an update), OPS Bar now checks it first and quietly uses a fallback folder. It also retries a web view that fails to start, and if the WebView2 Runtime is missing, the HOME tab says so with a button to get it (instead of an error).
