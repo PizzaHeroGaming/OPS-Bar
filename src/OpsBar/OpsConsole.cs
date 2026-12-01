@@ -281,30 +281,25 @@ public class MiniBar : Form {
   public static int StripHalf { get { int w = Screen.PrimaryScreen.Bounds.Width; return Math.Min(1300, Math.Max(400, w / 2 - 24)); } }
   List<KeyValuePair<string, Color>> segs = new List<KeyValuePair<string, Color>>();
   Font font = Th.F(9f), fontB = Th.F(9.5f, true), fontT = Th.F(8.5f);
-  DateTime hiddenUntil = DateTime.MinValue; ContextMenuStrip menu, taskMenu; uint shellMsg; ToolTip tip = new ToolTip();
+  DateTime hiddenUntil = DateTime.MinValue; ContextMenuStrip menu; uint shellMsg; ToolTip tip = new ToolTip();
   Rectangle startR; List<KeyValuePair<Rectangle, IntPtr>> taskHits = new List<KeyValuePair<Rectangle, IntPtr>>();
   public static Rectangle Tray = Rectangle.Empty;   // screen rect of the Windows tray (from UI Automation)
-  IntPtr hover = IntPtr.Zero, menuFor = IntPtr.Zero; string tipText;
+  IntPtr hover = IntPtr.Zero; string tipText;
   public MiniBar() {
     FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
     BackColor = Th.Bg; DoubleBuffered = true; Height = 40; Opacity = 0.97;
-    menu = new ContextMenuStrip { BackColor = Th.Panel, ForeColor = Th.Text, ShowImageMargin = false, Font = Th.F(9.5f) };
+    menu = TaskMenus.New();
     menu.Items.Add("Open OPS hub", null, (s, e) => App.HubForm.Toggle());
     menu.Items.Add(Widgets.MenuItem());
     if (!string.IsNullOrWhiteSpace(App.S.HomeUrl)) menu.Items.Add("Open home page in browser", null, (s, e) => App.OpenUrl(App.S.HomeUrl));
     menu.Items.Add("Settings…", null, (s, e) => SettingsForm.ShowSingle());
     menu.Items.Add("Refresh now", null, (s, e) => App.Refresh());
     menu.Items.Add("Play welcome", null, (s, e) => new Greeter().Show());
-    menu.Items.Add("Task Manager", null, (s, e) => App.OpenUrl("taskmgr.exe"));
     var upd = menu.Items.Add("Update available", null, (s, e) => Updater.Install()); upd.Visible = false; upd.ForeColor = Th.Amber;
     var updNotes = menu.Items.Add("What's new in the update…", null, (s, e) => App.OpenUrl(Updater.PageUrl)); updNotes.Visible = false;
     Updater.Found += () => { upd.Text = Updater.CanInstall ? "Install update " + Updater.NewVersion + " (restarts OPS Bar)" : "Update " + Updater.NewVersion + " available — download…"; upd.Visible = true; updNotes.Visible = Updater.CanInstall; };
     menu.Items.Add("Exit OPS Bar", null, (s, e) => Application.Exit());
-    taskMenu = new ContextMenuStrip { BackColor = Th.Panel, ForeColor = Th.Text, ShowImageMargin = false, Font = Th.F(9.5f) };
-    taskMenu.Items.Add("Switch to", null, (s, e) => Tasks.Activate(menuFor, false));
-    taskMenu.Items.Add("Pin into OPS", null, (s, e) => Docker.Pin(menuFor, true));
-    taskMenu.Items.Add("Minimise", null, (s, e) => Tasks.Minimise(menuFor));
-    taskMenu.Items.Add("Close window", null, (s, e) => Tasks.Close(menuFor));
+    menu.Items.Add(new ToolStripSeparator()); TaskMenus.AddStart(menu.Items);   // Windows' own Start right-click list
     MouseDown += (s, e) => { downTask = IntPtr.Zero; if (e.Button != MouseButtons.Left) return; foreach (var tk in taskHits) if (tk.Key.Contains(e.Location)) { downTask = tk.Value; Tasks.ClickTask(tk.Value); Invalidate(); return; } };   // switch on press, not release: feels instant
     MouseUp += OnUp; MouseMove += OnMove; MouseLeave += (s, e) => { hover = IntPtr.Zero; Invalidate(); };
     App.Updated += Rebuild;
@@ -447,7 +442,7 @@ public class MiniBar : Form {
     }
     if (startR.Contains(e.Location)) { if (e.Button == MouseButtons.Right) menu.Show(this, e.Location); else if ((DateTime.Now - App.HubForm.LastHidden).TotalMilliseconds > 350) App.HubForm.OpenStart(); return; }
     foreach (var t in taskHits) if (t.Key.Contains(e.Location)) {
-      if (e.Button == MouseButtons.Right) { menuFor = t.Value; taskMenu.Show(this, e.Location); }
+      if (e.Button == MouseButtons.Right) { TaskMenus.ForWindow(t.Value, this, e.Location); }
       else if (e.Button == MouseButtons.Middle) Tasks.Close(t.Value);
       else if (downTask != t.Value) Tasks.Activate(t.Value, false);   // normally already done on press; clicking the app in front doesn't minimise it (user, 2026-11-26) — Minimise is in the right-click menu
       downTask = IntPtr.Zero;
@@ -1461,8 +1456,24 @@ public static class ShellX {
       Feed.Add(DateTime.Now, "APP", "launch " + target.Substring(Math.Max(0, target.LastIndexOfAny(new[] { '\\', '!' }) + 1)).ToLower().Replace(".lnk", ""));
     } catch (Exception e) { Feed.Add(DateTime.Now, "ERR", "launch failed: " + e.Message, true); }
   }
+  // "Run as administrator": own thread, because ShellExecute waits until the UAC prompt is answered
+  public static void LaunchAdmin(string name, string target) {
+    var t = new System.Threading.Thread(() => {
+      try {
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Parsing(target)) { UseShellExecute = true, Verb = "runas" });
+        Feed.Add(DateTime.Now, "APP", "launch as admin " + name.ToLower());
+      } catch (System.ComponentModel.Win32Exception e) {
+        if (e.NativeErrorCode == 1223) { Feed.Add(DateTime.Now, "APP", "admin launch cancelled: " + name.ToLower()); return; }   // "No" on the UAC prompt
+        Feed.Add(DateTime.Now, "ERR", "admin launch failed: " + e.Message, true);
+        MessageBox.Show("Windows can't run \"" + name + "\" as administrator.\n\n" + e.Message, "OPS Bar", MessageBoxButtons.OK, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1, (MessageBoxOptions)0x40000);   // topmost
+      } catch (Exception e) { Feed.Add(DateTime.Now, "ERR", "admin launch failed: " + e.Message, true); }
+    }) { IsBackground = true };
+    t.SetApartmentState(System.Threading.ApartmentState.STA); t.Start();
+  }
   // every installed app (Start menu "All apps"): name + AppsFolder parsing path
-  public static List<string[]> AllApps() {
+  public static volatile List<string[]> Known = new List<string[]>();
+  public static List<string[]> AllApps() { var l = ListApps(); Known = l; return l; }
+  static List<string[]> ListApps() {
     var res = new List<string[]>();
     try {
       var t = Type.GetTypeFromProgID("Shell.Application"); var shell = Activator.CreateInstance(t);
@@ -1495,14 +1506,14 @@ public class Launcher : ZControl {
     box.TextChanged += (s, e) => { sel = 0; Invalidate(); };
     box.KeyDown += (s, e) => {
       if (e.KeyCode == Keys.Down) { sel++; Invalidate(); e.Handled = true; } else if (e.KeyCode == Keys.Up) { sel = Math.Max(0, sel - 1); Invalidate(); e.Handled = true; }
-      else if (e.KeyCode == Keys.Enter) { var r = Results(); if (r.Count > 0) Run(r[Math.Min(sel, r.Count - 1)][1]); e.Handled = true; e.SuppressKeyPress = true; }
+      else if (e.KeyCode == Keys.Enter) { var r = Results(); if (r.Count > 0) { var a = r[Math.Min(sel, r.Count - 1)]; if (e.Control && e.Shift) RunAdmin(a[0], a[1]); else Run(a[1]); } e.Handled = true; e.SuppressKeyPress = true; }   // Ctrl+Shift+Enter = as administrator, like Start
       else if (e.KeyCode == Keys.Escape && (box.Text.Length > 0 || openFolder != null)) { box.Text = ""; openFolder = null; Invalidate(); e.Handled = true; e.SuppressKeyPress = true; }
     };
     MouseMove += (s, e) => { mouse = e.Location; bool on = false; foreach (var h in hits) if (h.Key.Contains(e.Location)) on = true; Cursor = on ? Cursors.Hand : Cursors.Default; Invalidate(); };
     MouseUp += (s, e) => {
       if (e.Button == MouseButtons.Right) { foreach (var h in new List<KeyValuePair<Rectangle, Action>>(rhits)) if (h.Key.Contains(e.Location)) { h.Value(); Invalidate(); return; } return; }
       if (e.Button != MouseButtons.Left) return; foreach (var h in new List<KeyValuePair<Rectangle, Action>>(hits)) if (h.Key.Contains(e.Location)) { h.Value(); Invalidate(); return; } };
-    LoadPins();
+    LoadPins(); TaskMenus.PinToLauncher = PinTarget;
     var t = new Thread(() => { var a = ShellX.AllApps(); try { BeginInvoke((Action)(() => { all = a; Invalidate(); })); } catch { all = a; } }); t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
   }
   void LoadPins() {
@@ -1551,19 +1562,27 @@ public class Launcher : ZControl {
     pins.Add(new Pin { Name = name, Target = target }); SavePins(); Feed.Add(DateTime.Now, "APP", "pinned " + name.ToLower());
   }
   ContextMenuStrip NewMenu() {
-    var m = new ContextMenuStrip { ShowImageMargin = false, BackColor = Th.Panel, ForeColor = Th.Text, Font = Th.F(9.5f), Renderer = new ToolStripProfessionalRenderer(new MenuColors()) };
+    var m = new ContextMenuStrip { ShowImageMargin = false, BackColor = Th.Panel, ForeColor = Th.Text, Font = Th.F(9.5f), Renderer = new OpsMenuRenderer() };
     return m;
   }
-  class MenuColors : ProfessionalColorTable {
-    public override Color MenuItemSelected { get { return Color.FromArgb(40, 40, 40); } }
-    public override Color MenuItemBorder { get { return Th.AmberDim; } }
-    public override Color MenuBorder { get { return Th.Line; } }
-    public override Color ToolStripDropDownBackground { get { return Th.Panel; } }
-    public override Color SeparatorDark { get { return Th.Line; } }
+  ShellMenu shell;
+  // Open, Run as administrator (when Windows offers it) and everything else Windows has for this app
+  void AppItems(ContextMenuStrip m, string name, string target) {
+    if (shell != null) shell.Dispose();
+    var owner = FindForm() != null ? FindForm().Handle : Handle;
+    shell = ShellMenu.For(ShellX.Parsing(target), owner, (ModifierKeys & Keys.Shift) != 0);   // Shift+right-click adds Windows' extended commands
+    var op = m.Items.Add("Open", null, (s, e) => Run(target)); op.Font = new Font(op.Font, FontStyle.Bold);
+    if (shell == null || shell.Find("runas") != null) m.Items.Add("Run as administrator", null, (s, e) => RunAdmin(name, target));
+    m.Items.Add(new ToolStripSeparator()); int n = m.Items.Count;
+    Action ran = () => { box.Text = ""; openFolder = null; if (Launched != null) Launched(); };
+    if (shell != null) shell.AddTo(m.Items, owner, ran);
+    int bang = target.IndexOf('!');   // Store apps (PackageFamily!App): Windows' settings page for the app, like Start
+    if (target.StartsWith("app:") && bang > 4) m.Items.Add("App settings", null, (s, e) => { ran(); App.OpenUrl("ms-settings:appsfeatures-app?" + target.Substring(4, bang - 4)); });
+    if (m.Items.Count == n) m.Items.RemoveAt(n - 1);
   }
   void PinMenu(Pin p) {
     var m = NewMenu(); var l = ListOf(p); int i = l.IndexOf(p);
-    if (p.Folder == null) m.Items.Add("Open", null, (s, e) => Run(p.Target));
+    if (p.Folder == null) AppItems(m, p.Name, p.Target);
     else m.Items.Add("Open folder", null, (s, e) => { openFolder = p.Folder; Invalidate(); });
     m.Items.Add(new ToolStripSeparator());
     m.Items.Add("‹  Move left", null, (s, e) => Shift(p, -1)).Enabled = i > 0;
@@ -1588,7 +1607,7 @@ public class Launcher : ZControl {
   }
   void ResultMenu(string name, string target) {
     var m = NewMenu(); bool already = pins.Exists(p => p.Target == target) || pins.Exists(f => f.Folder != null && f.Items.Exists(k => k.Target == target));
-    m.Items.Add("Open", null, (s, e) => Run(target));
+    AppItems(m, name, target); m.Items.Add(new ToolStripSeparator());
     m.Items.Add(already ? "Already pinned" : "Pin to launcher", null, (s, e) => { PinTarget(name, target); box.Text = ""; }).Enabled = !already;
     m.Show(this, new Point(Zm.P(mouse.X), Zm.P(mouse.Y)));
   }
@@ -1605,6 +1624,7 @@ public class Launcher : ZControl {
   }
   public void FocusSearch() { box.Text = ""; openFolder = null; sel = 0; box.Focus(); Invalidate(); }
   void Run(string target) { ShellX.Launch(target); box.Text = ""; openFolder = null; if (Launched != null) Launched(); }
+  void RunAdmin(string name, string target) { ShellX.LaunchAdmin(name, target); box.Text = ""; openFolder = null; if (Launched != null) Launched(); }
   List<string[]> Results() {
     var q = box.Text.Trim(); var r = new List<string[]>(); if (q.Length == 0 || all == null) return r;
     foreach (var a in all) if (a[0].StartsWith(q, StringComparison.OrdinalIgnoreCase)) r.Add(a);

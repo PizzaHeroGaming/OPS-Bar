@@ -75,24 +75,19 @@ namespace Ops {
 
     string lastState; Rectangle clockR; readonly string device; bool appbar; Rectangle reserved; public int TestLift; public string TestAlign = "left";
     Rectangle startR; readonly List<KeyValuePair<Rectangle, IntPtr>> hits = new List<KeyValuePair<Rectangle, IntPtr>>();
-    IntPtr hover, menuFor; readonly ContextMenuStrip taskMenu; readonly ToolTip tip = new ToolTip(); string tipText;
+    IntPtr hover; readonly ToolTip tip = new ToolTip(); string tipText;
     readonly Font font = Th.F(9f), fontB = Th.F(9.5f, true), fontT = Th.F(8.5f); string lastClock = "";
 
     public SideBar(string deviceName) {
       device = deviceName;
       FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
       BackColor = Th.Bg; DoubleBuffered = true; Opacity = 0.97;
-      taskMenu = new ContextMenuStrip { BackColor = Th.Panel, ForeColor = Th.Text, ShowImageMargin = false, Font = Th.F(9.5f) };
-      taskMenu.Items.Add("Switch to", null, (s, e) => Tasks.Activate(menuFor, false));
-      taskMenu.Items.Add("Pin into OPS", null, (s, e) => Docker.Pin(menuFor, true));
-      taskMenu.Items.Add("Minimise", null, (s, e) => Tasks.Minimise(menuFor));
-      taskMenu.Items.Add("Close window", null, (s, e) => Tasks.Close(menuFor));
       MouseDown += (s, e) => { if (e.Button != MouseButtons.Left) return; foreach (var h in hits) if (h.Key.Contains(e.Location)) { Tasks.ClickTask(h.Value); Invalidate(); return; } };
       MouseUp += (s, e) => {
         if (clockR.Contains(e.Location)) { if (e.Button == MouseButtons.Right) MiniBar.ClockMenu(Invalidate).Show(Cursor.Position); else TaskbarCtl.WinKey(0x4E); return; }
         if (startR.Contains(e.Location)) { if (e.Button == MouseButtons.Left) App.HubForm.OpenStart(); else if (e.Button == MouseButtons.Right) App.Bar.ShowMenuAt(Cursor.Position); return; }
         foreach (var h in hits) if (h.Key.Contains(e.Location)) {
-          if (e.Button == MouseButtons.Right) { menuFor = h.Value; taskMenu.Show(this, e.Location); } else if (e.Button == MouseButtons.Middle) Tasks.Close(h.Value);
+          if (e.Button == MouseButtons.Right) { TaskMenus.ForWindow(h.Value, this, e.Location); } else if (e.Button == MouseButtons.Middle) Tasks.Close(h.Value);
           return;
         }
         if (e.Button == MouseButtons.Right) App.Bar.ShowMenuAt(Cursor.Position);

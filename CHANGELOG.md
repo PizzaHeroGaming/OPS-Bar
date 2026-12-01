@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.5.5 — real right-click menus
+- **Apps in the launcher** (search results and pins): right-click now has **Run as administrator** and everything else Windows offers for that app — open file location, uninstall, app settings, create shortcut, properties and so on. Hold Shift for Windows' extended commands. **Ctrl+Shift+Enter** in the search box also runs the selected app as administrator.
+- **Apps on the taskbar**: right-click has open new window, run new as administrator, open file location, More Windows options, restore / move / size / minimise / maximise, pin into OPS, pin to the launcher, end task, close window and close all windows.
+- **OPS button**: right-click has Windows' own Start list (Installed apps, Device Manager, Disk Management, Terminal (Admin), Run, Shut down or sign out …) along with the OPS entries.
+- Submenu arrows are now visible on the dark menus.
+
 ## v0.5.4 — extra-monitor bars really reserve their space
 - **Full mode: maximised windows on extra monitors now stop at the bar** instead of going underneath it (or the bar disappearing behind the active window). OPS Bar's requests to reserve that strip were answered by its own system tray instead of reaching Windows, so Windows never knew about it. They now go straight to Windows; the main bar uses the same route when the screen layout changes.
 - Settings → About & Updates: links to pizzaherogaming.com and the GitHub page, and a thank-you to **TactSupport** for testing.
